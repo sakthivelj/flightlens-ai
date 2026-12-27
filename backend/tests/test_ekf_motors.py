@@ -10,7 +10,7 @@ import pytest
 
 from app import motors
 from app.analysis import Flight, analyse
-from app.parsers import dataflash
+from app.parsers import dataflash, parse
 from app.parsers.log import Log
 from app.rules import RULES
 
@@ -289,7 +289,8 @@ def test_other_autopilots():
     log.autopilot, log.identity, log.params = "PX4", {"vehicle": "Multicopter"}, {}
     f = run(log)[1]
     assert f["EKF-001"]["status"] == "normal" and "docs.px4.io" in f["EKF-001"]["thresholds"][0]["url"]
-    assert {f[r.id]["status"] for r in RULES if r.category in ("ekf", "motors") and r.id != "EKF-001"} == {"unsupported"}
+    assert {f[r.id]["status"] for r in RULES if r.category in ("ekf", "motors") and r.id not in ("EKF-001", "MOT-001")} == {"unsupported"}
+    assert f["MOT-001"]["status"] == "insufficient_data"
 
 
 # --- real flights -----------------------------------------------------------------------------
@@ -320,3 +321,25 @@ def test_real_crash_names_no_failed_motor():
     _, f = real("mechanical_fail.log")
     assert f["MOT-001"]["status"] == "warning" and "attempt to recover" in f["MOT-001"]["technical"]
     assert f["EKF-001"]["status"] == "insufficient_data"
+
+
+@pytest.mark.skipif(not (LOGS / "px4_vtol_v115.ulg").exists(), reason="run fetch_real_logs.py first")
+def test_px4_motors_by_number():
+    """PX4 1.13 and newer log commands by motor number and hold the rotor positions, so nothing is guessed."""
+    r = analyse(parse(LOGS / "px4_vtol_v115.ulg"))[0]
+    m = {x["number"]: x for x in r["motors"]["motors"]}
+    assert sorted(m) == [1, 2, 3, 4]  # motor 5 pulls forward
+    assert m[1]["output"] == "actuator_motors.control[0]" and m[1]["max_pct"] == 100
+    assert (m[1]["x"], m[1]["y"], m[1]["spin"]) == (1, 1, "ccw") and (m[3]["x"], m[3]["y"], m[3]["spin"]) == (-1, 1, "cw")
+
+
+@pytest.mark.skipif(not (LOGS / "px4_quad_v19.ulg").exists(), reason="run fetch_real_logs.py first")
+def test_older_px4_shows_raw_outputs_only():
+    r = analyse(parse(LOGS / "px4_quad_v19.ulg"))[0]
+    assert r["motors"]["motors"] == [] and "output_4" in r["channels"] and "output_5" not in r["channels"]  # 5 never moved
+
+
+@pytest.mark.skipif(not (LOGS / "copter_v34.tlog").exists(), reason="run fetch_real_logs.py first")
+def test_camera_outputs_are_not_motors():
+    r = analyse(parse(LOGS / "copter_v34.tlog"))[0]
+    assert [x["number"] for x in r["motors"]["motors"]] == [1, 2, 3, 4]  # outputs 7 and 8 move a camera

@@ -141,7 +141,7 @@ function EChart({ option, label, onClick, right = RIGHT, children }: {
 function psdOption(s: Spectrum): echarts.EChartsCoreOption {
   return {
     ...baseOption(),
-    xAxis: { ...axisStyle(), type: "value", min: 0, max: s.freqs.at(-1), axisLabel: { ...axisStyle().axisLabel, formatter: (f: number) => `${fmtValue(f)} Hz`, hideOverlap: true } },
+    xAxis: { ...axisStyle(), type: "value", min: 0, max: s.freqs.at(-1), axisLabel: { ...axisStyle().axisLabel, formatter: (f: number) => `${fmtValue(f)} Hz`, hideOverlap: true, showMaxLabel: false } },
     yAxis: { ...axisStyle(), type: "value", scale: true, boundaryGap: ["0%", "10%"] },
     tooltip: {
       ...baseOption().tooltip, trigger: "axis", axisPointer: { type: "line", lineStyle: { color: cssColor("foreground") } },

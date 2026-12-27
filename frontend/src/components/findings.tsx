@@ -14,6 +14,9 @@ import { cn } from "@/lib/utils";
 
 export function Findings({ items, title = "Findings" }: { items: Finding[]; title?: string }) {
   const [view, setView] = useState("simple");
+  // Checks without a verified limit for this vehicle say nothing about the flight, so they share one closed row.
+  const other = items.filter((f) => f.status === "unsupported");
+  const rows = (list: Finding[]) => list.toSorted(bySeverity).map((f, i) => <FindingRow key={`${f.rule_id}-${i}`} finding={f} engineering={view === "engineering"} />);
   return (
     <Section
       title={title}
@@ -26,7 +29,16 @@ export function Findings({ items, title = "Findings" }: { items: Finding[]; titl
     >
       {items.length === 0 && <p className="text-muted-foreground">No checks apply to this section.</p>}
       <div className="grid gap-2">
-        {items.toSorted(bySeverity).map((f, i) => <FindingRow key={`${f.rule_id}-${i}`} finding={f} engineering={view === "engineering"} />)}
+        {rows(items.filter((f) => f.status !== "unsupported"))}
+        {other.length > 0 && (
+          <details className="group/other">
+            <summary className="flex list-none items-start gap-2 py-3 [&::-webkit-details-marker]:hidden">
+              <ChevronRight className="mt-0.5 size-4 shrink-0 text-muted-foreground group-open/other:rotate-90" aria-hidden />
+              <span>{other.length} {other.length === 1 ? "check was" : "checks were"} not made, because {other.length === 1 ? "it has" : "they have"} no verified limit for this vehicle. This is not a pass.</span>
+            </summary>
+            <div className="grid gap-2">{rows(other)}</div>
+          </details>
+        )}
       </div>
     </Section>
   );

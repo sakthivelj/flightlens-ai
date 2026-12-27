@@ -23,8 +23,8 @@ STATES = {"vehicle_status", "vehicle_land_detected", "home_position", "failsafe_
 TOPICS = STATES | {
     "vehicle_attitude", "vehicle_attitude_setpoint", "vehicle_angular_velocity", "vehicle_rates_setpoint", "vehicle_gps_position",
     "sensor_gps", "vehicle_global_position", "vehicle_local_position", "vehicle_local_position_setpoint", "vehicle_air_data",
-    "battery_status", "system_power", "sensor_combined", "vehicle_magnetometer", "actuator_outputs", "esc_status",
-                   "estimator_status",
+    "battery_status", "system_power", "sensor_combined", "vehicle_magnetometer", "actuator_outputs", "actuator_motors",
+    "esc_status", "estimator_status",
     "estimator_local_position", "estimator_innovations", "ekf2_innovations", "vehicle_imu_status", "navigator_mission_item",
                    "event"}
 MAX_FIELDS = 20_000
@@ -483,6 +483,10 @@ def _outputs(c, first, topics) -> None:
                               v in cols.items()})
             c.origin["RCOU"] = "actuator_outputs"
             break
+    t, m = first("actuator_motors")  # version 1.13 or newer: commands by motor number, 1 is full thrust, not-a-number is stopped
+    cols = {f"Mot{k + 1}": (100 * m[f"control[{k}]"], f"actuator_motors.control[{k}]") for k in range(12) if f"control[{k}]" in m}
+    if len(t) and not any((v < 0).any() for v, _ in cols.values()):  # below zero is reverse thrust, which has no share of a range
+        c.add("MOTN", t, cols)
     t, e = first("esc_status")
     for i in range(min(int(e["esc_count"].max()), 8) if "esc_count" in e and len(t) else 0):
         on = (e["esc_online_flags"].astype(int) >> i & 1) > 0 if "esc_online_flags" in e else np.ones(len(t), bool)

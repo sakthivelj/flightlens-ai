@@ -212,7 +212,7 @@ Looks only at compasses that the settings allow. The arming limits are applied t
 ## MOT-001 Motor output at its limit
 
 - Version: 1.0
-- Autopilots: ArduPilot
+- Autopilots: ArduPilot, PX4
 - Vehicles: Multicopter, VTOL
 - Needs: RCOU, MOT_PWM_MIN, MOT_PWM_MAX, MOT_SPIN_MAX
 - Unit: %

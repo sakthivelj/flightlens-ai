@@ -15,6 +15,7 @@ CHECKS: list[tuple] = []
 LOSS_DOC = "https://ardupilot.org/copter/docs/thrust_loss_yaw_imbalance.html"
 ESC_DOC = "https://ardupilot.org/copter/docs/common-esc-telemetry.html"
 RANGE_DOC = "https://ardupilot.org/copter/docs/set-motor-range.html"
+MOTORS_MSG = "https://github.com/PX4/PX4-Autopilot/blob/v1.15.0/msg/ActuatorMotors.msg"
 MATRIX = "https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_Motors/AP_MotorsMatrix.cpp"
 FUNCTIONS = {33 + i: 1 + i for i in range(8)} | {82 + i: 9 + i for i in range(4)}  # SRV_Channel.h: output function -> motor
 THROTTLES = {70: "Throttle", 73: "Left throttle", 74: "Right throttle"}
@@ -107,6 +108,16 @@ def _assigned(f) -> tuple[list[tuple], str]:
         return [], "The vehicle type is unknown, so the motors cannot be identified."
     if f.vehicle not in (*LIFT, "Fixed-wing"):
         return [], f"Motor analysis covers multicopters, VTOLs and fixed-wing aircraft, not a {f.vehicle.lower()}."
+    if f.log.autopilot == "PX4":
+        x = f.log.get("MOTN")
+        if not x:
+            return [], ("PX4 logs motor commands by motor number since version 1.13, and this log has none. "
+                        "It does not say which outputs drive the motors.")
+        # On a VTOL a rotor that pulls forward does not carry the aircraft.
+        used = [n for n in range(1, 13) if f"Mot{n}" in x
+                and not (f.vehicle == "VTOL" and abs(f.param(f"CA_ROTOR{n - 1}_AX") or 0) > 0.5)]
+        return [(n, n, "PX4", f"MOTN.Mot{n}", x["t"], np.asarray(x[f"Mot{n}"], float)) for n in used], \
+            "PX4 logged these commands by motor number."
     functions = {n: int(v) for n in range(1, 33) if (v := f.param(f"SERVO{n}_FUNCTION")) is not None}
     if functions:
         wanted, seen, out = FUNCTIONS if f.vehicle in LIFT else {k: 0 for k in THROTTLES}, set(), []
@@ -126,6 +137,8 @@ def _assigned(f) -> tuple[list[tuple], str]:
         return ([(i, i, None, f"MOT.Mot{i}", x["t"], np.asarray(x[f"Mot{i}"], float)) for i in range(1, 13) if f"Mot{i}" in x],
                 "This old firmware logged the motor outputs by motor number.")
     got = [_output(f, n) for n in range(1, 9)]
+    # An output with its own function, such as a camera mount, is not a motor.
+    got = [None if f.param(f"RC{n}_FUNCTION") and n > 4 else g for n, g in enumerate(got, 1)]
     count = next((i for i, g in enumerate(got) if g is None), 8)
     # Without output functions a multicopter used outputs 1 to N. Do not guess when a camera or other servo could be one of them.
     if count in (4, 6, 8) and not any(got[count:]) and all(f.param(f"RC{n}_FUNCTION") == 0 for n in range(5, count + 1)):
@@ -136,6 +149,8 @@ def _assigned(f) -> tuple[list[tuple], str]:
 
 def _range(f, n, fn) -> tuple[float, float, bool, float | None, str] | None:
     """(PWM at 0 %, PWM at 100 %, reversed, highest % that is ever sent, setting names) of an output."""
+    if fn == "PX4":
+        return 0, 100, False, 100.0, "PX4 ActuatorMotors.msg, where 1 is full thrust"
     if fn in THROTTLES:
         lo, hi = f.param(f"SERVO{n}_MIN"), f.param(f"SERVO{n}_MAX")
         if not lo or not hi or lo >= hi or (f.param("THR_MIN") or 0) < 0:  # with reverse thrust, zero is in the middle
@@ -158,6 +173,14 @@ def _range(f, n, fn) -> tuple[float, float, bool, float | None, str] | None:
 
 def _layout(f, numbers) -> tuple[str, list, str] | None:
     """(name, places, source), or None when the frame was not copied from the ArduPilot source."""
+    if f.vehicle in LIFT and f.log.autopilot == "PX4":
+        spots = [[f.param(f"CA_ROTOR{n - 1}_{k}") for k in ("PY", "PX", "KM")] for n in numbers]
+        reach = max((abs(v) for s in spots for v in s[:2] if v is not None), default=0)
+        if len(spots) < 3 or None in sum(spots, []) or not reach or len({tuple(s[:2]) for s in spots}) < len(spots) \
+                or f.vehicle == "Multicopter" and f.param("CA_ROTOR_COUNT") != len(spots):
+            return None
+        return (f"{len(spots)} rotors, placed as in your settings", [(round(x / reach, 3), round(y / reach, 3), CCW if km > 0 else CW if km < 0 else None) for x, y, km in spots],
+                "CA_ROTORn_PX, CA_ROTORn_PY and CA_ROTORn_KM")
     if f.vehicle not in LIFT or f.log.autopilot != "ArduPilot":
         return None
     p = "Q_" if f.vehicle == "VTOL" else ""
@@ -211,6 +234,13 @@ def channels(f) -> None:
         if m["pct"] is None:
             f.add(f"motor_{number}_pwm", f"{m['name']} output", "µs", source, t, us)
         motors.append(m)
+    if not motors:
+        for n in range(1, 17):
+            got = _output(f, n)
+            if got and np.nanmin(got[2]) < np.nanmax(got[2]):  # an output that never moves shows nothing
+                f.add(f"output_{n}", f"Output {n}", "µs", *got)
+        if any(n.startswith("output_") for n in f.channels):
+            note += " The raw outputs are in the graph below."
     if motors and not limits and "outside" not in note:
         note += " The output range is not known, so no percentages are given."
     f.motors = {"list": motors, "note": note, "lift": f.vehicle in LIFT, "range": limits[0] if limits else "", "active": list(f.window),
@@ -251,6 +281,8 @@ def _together(motors):
 
 def _lift_periods(f) -> list[tuple[float, float]]:
     """When the lift motors of a VTOL carried it: the autopilot logged QTUN, and every lift motor was running."""
+    if f.log.autopilot == "PX4":  # PX4 stops the lift motors in forward flight
+        return A.spans(f.motors["t"], (f.motors["P"] > 0).all(axis=1) & A.inside(f.motors["t"], f.window), HOLD) if len(f.motors["t"]) else []
     q, t = f.log.get("QTUN"), f.motors["t"]
     if q is None or not len(t):
         return []
@@ -267,6 +299,7 @@ def charts(f) -> list[dict]:
     return [
         *chart(f, "motor_outputs", "Motor outputs", "motors", "%", [f"motor_{m['number']}_pct" for m in motors], line),
         *chart(f, "motor_pwm", "Motor outputs, raw", "motors", "µs", [f"motor_{m['number']}_pwm" for m in motors]),
+        *chart(f, "raw_outputs", "Motor and servo outputs, raw", "motors", "µs", [f"output_{n}" for n in range(1, 17)]),
         *chart(f, "motor_spread", "Difference between motors", "motors", "%", ["motor_spread"]),
         *chart(f, "esc_rpm", "Motor speed", "motors", "rpm", [f"esc_{i}_rpm" for i in escs] + ["rpm_1", "rpm_2"]),
         *chart(f, "esc_temp", "ESC temperature", "motors", "°C", [f"esc_{i}_temp" for i in escs]),
@@ -385,7 +418,7 @@ def _metrics(f) -> list[dict]:
 
 
 @rule("MOT-001", "Motor output at its limit", "motors", ("RCOU", "MOT_PWM_MIN", "MOT_PWM_MAX", "MOT_SPIN_MAX"), "%", HOLD, LOSS_DOC, "motor_outputs",
-      vehicles=LIFT, covers=("motor_1_pct",))
+      vehicles=LIFT, covers=("motor_1_pct",), firmware=("ArduPilot", "PX4"))
 def saturation(f):
     """An output at its limit shows a demand, not a fault. It cannot tell a weak motor from wind, weight or a hard manoeuvre."""
     d = f.motors
@@ -399,7 +432,7 @@ def saturation(f):
         return R.insufficient("There are no motor outputs from the time when the motors carried the vehicle.", "motor outputs in flight")
     t, P = d["t"][k], d["P"][k]
     full = P >= np.array([m["top"] for m in d["list"]]) - 0.5
-    limits = [("Highest output", round(d["list"][0]["top"], 1), "%", f"{d['range']}, {R.YOURS}", RANGE_DOC),
+    limits = [("Highest output", round(d["list"][0]["top"], 1), "%", *((d["range"], MOTORS_MSG) if f.log.autopilot == "PX4" else (f"{d['range']}, {R.YOURS}", RANGE_DOC))),
               ("Must last at least", HOLD, "s", R.OURS + "; ArduPilot's thrust loss check also waits 1 s", LOSS_DOC)]
     held, evidence = [], []
     for m, on in zip(d["list"], full.T):

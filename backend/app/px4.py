@@ -8,6 +8,7 @@ import re
 import numpy as np
 
 from . import analysis as A
+from . import incidents
 
 R = None  # the rules module, see register()
 CHECKS: list[tuple] = []
@@ -258,7 +259,7 @@ def battery(f):
         top = int(v.argmin())
         evidence.append((f"Battery {i + 1}: lowest {v[top]:.1f} % remaining", t[top], f"BAT[{i}].RemPct"))
         lowest = min(v[top], 100.0 if lowest is None else lowest)
-        under += A.spans(t, v < 100 * max(low, crit))
+        under += incidents.joined(A.spans(t, v < 100 * max(low, crit)), 10.0)  # the estimate moves with the load
     if lowest is None:
         return R.insufficient("There are no battery records during the flight.", "BAT.RemPct while flying")
     check = ["Charge the battery fully and check each cell.",
