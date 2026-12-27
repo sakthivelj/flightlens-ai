@@ -16,7 +16,7 @@ All results come from fixed, documented calculations on the recorded data. No AI
 
 The screenshots show `mechanical_fail.log`, a public example log from the ArduPilot project.
 
-## What works today (Phases 1 and 2)
+## What works today
 
 - ArduPilot DataFlash logs: `.BIN`, and `.log` text files. Checked with logs from firmware 3.0 to 4.6, and simulator logs from 4.8.
 - PX4 ULog files (`.ulg`), checked with logs from PX4 1.9 to 1.15.
@@ -28,6 +28,8 @@ The screenshots show `mechanical_fail.log`, a public example log from the ArduPi
 - EKF analysis, motor and ESC analysis, and frequency analysis (FFT, power spectral density, spectrogram).
 - 30 diagnostic rules for battery, power supply, vibration, GPS, EKF, motors, failsafes, recorded errors and log quality. Six of them are only for PX4. A rule without a verified limit for your autopilot or vehicle says so.
 - Interactive graphs, GPS flight path, event timeline and parameter list, joined by one shared time cursor.
+- Flight comparison: two to six flights with their figures, overlapping or side-by-side graphs, warnings, firmware and changed parameters. The figures cover the flight only, not the time on the ground.
+- Drone profiles that follow one aircraft from flight to flight. They are kept in your browser, also after the server has deleted a log.
 - Export to PDF, JSON and CSV. Coordinates are left out unless you ask for them.
 
 Three rules shape the results:
@@ -38,9 +40,9 @@ Three rules shape the results:
 
 ## Not built yet
 
-CSV import, PID analysis, flight comparison, the AI assistant, accounts, cloud storage, subscriptions and payments (phase 3). Fleet management, a developer API, an offline desktop app and underwater vehicle analysis (phase 4).
+CSV import, PID analysis, the AI assistant, accounts, cloud storage, subscriptions and payments (phase 3). Fleet management, a developer API, an offline desktop app and underwater vehicle analysis (phase 4).
 
-**There are no user accounts yet.** Each flight has a long random address, and anyone who has the address can open it. The list of flights is kept in your browser only.
+**There are no user accounts yet.** Each flight has a long random address, and anyone who has the address can open it. The list of flights and the drone profiles are kept in your browser only.
 
 ## Run it on Windows
 
@@ -90,6 +92,7 @@ pnpm test
 - `test_real_logs.py` checks logs of real flights. Every attitude, battery, GPS and vibration value must equal what `pymavlink`, the reader behind MAVExplorer, returns. It also checks a known crash and a known in-flight brown-out.
 - `test_formats.py` compares decoded PX4 and telemetry values with `pyulog` and `pymavlink`, and feeds the parsers damaged and hostile files.
 - `test_ekf_motors.py`, `test_spectrum.py` and `test_incidents.py` check each analysis with known faults, missing data and real logs.
+- `test_performance.py` checks the figures used to compare flights, against known values and against the raw records of a real flight.
 - `test_api.py` covers upload, limits, export, expiry and deletion.
 
 Values have not been compared with Mission Planner yet.

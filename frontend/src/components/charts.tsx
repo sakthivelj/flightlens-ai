@@ -27,31 +27,37 @@ const BOTTOM = 28;
 const STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
 
 export function Charts({ specs }: { specs: ChartSpec[] }) {
+  const { duration_s } = useAnalysis().analysis;
   if (!specs.length) return <p className="text-muted-foreground">This log has no data to chart here.</p>;
   return (
     <div className="grid gap-4">
-      <RangeToolbar />
+      <RangeToolbar full={[0, duration_s]} />
       {specs.map((spec) => <ChartPanel key={spec.id} spec={spec} />)}
     </div>
   );
 }
 
-function RangeToolbar() {
-  const { duration_s } = useAnalysis().analysis;
+/** Like clampRange, for a time axis that does not have to start at zero. */
+export function clampTo([a, b]: Range, [lo, hi]: Range): Range | null {
+  const r = clampRange([a - lo, b - lo], hi - lo);
+  return r && [r[0] + lo, r[1] + lo];
+}
+
+export function RangeToolbar({ full }: { full: Range }) {
   const { range, setRange } = useTime();
-  const [a, b] = range ?? [0, duration_s];
+  const [a, b] = range ?? full;
   const width = b - a;
   const zoom = (factor: number) => {
     const { cursor } = useTime.getState();
     const centre = cursor !== null && cursor >= a && cursor <= b ? cursor : (a + b) / 2;
-    setRange(clampRange([centre - (width * factor) / 2, centre + (width * factor) / 2], duration_s));
+    setRange(clampTo([centre - (width * factor) / 2, centre + (width * factor) / 2], full));
   };
-  const pan = (by: number) => setRange(clampRange([a + width * by, b + width * by], duration_s));
+  const pan = (by: number) => setRange(clampTo([a + width * by, b + width * by], full));
   const actions = [
     ["Zoom in", ZoomIn, () => zoom(0.5), false],
     ["Zoom out", ZoomOut, () => zoom(2), !range],
-    ["Earlier", ChevronLeft, () => pan(-0.5), !range || a <= 0],
-    ["Later", ChevronRight, () => pan(0.5), !range || b >= duration_s],
+    ["Earlier", ChevronLeft, () => pan(-0.5), !range || a <= full[0]],
+    ["Later", ChevronRight, () => pan(0.5), !range || b >= full[1]],
     ["Whole flight", Maximize2, () => setRange(null), !range],
   ] as const;
   return (
@@ -66,6 +72,39 @@ function RangeToolbar() {
   );
 }
 
+/** Moves the time cursor with the pointer. A drag selects a time range, a click jumps. */
+export function useTimeDrag([t0, t1]: Range, zoom: ((range: Range) => void) | null) {
+  const [drag, setDrag] = useState<Range | null>(null); // plot fractions 0 to 1
+  const fraction = (e: React.PointerEvent) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - box.left - LEFT) / (box.width - LEFT - RIGHT)));
+  };
+  const at = (f: number) => t0 + f * (t1 - t0);
+  const handlers = {
+    onPointerDown: (e: React.PointerEvent) => {
+      if (e.button) return;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrag([fraction(e), fraction(e)]);
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const f = fraction(e);
+      useTime.getState().setCursor(at(f));
+      if (drag) setDrag([drag[0], f]);
+    },
+    onPointerUp: () => {
+      if (!drag) return;
+      if (Math.abs(drag[1] - drag[0]) <= 0.02) useTime.getState().jump(at(drag[1]));
+      else zoom?.([at(Math.min(...drag)), at(Math.max(...drag))]);
+      setDrag(null);
+    },
+    onPointerCancel: () => setDrag(null),
+  };
+  const overlay = drag && zoom && (
+    <span className="absolute inset-y-0 border-x border-primary bg-primary/15" style={{ left: `${Math.min(...drag) * 100}%`, width: `${Math.abs(drag[1] - drag[0]) * 100}%` }} />
+  );
+  return { handlers, overlay };
+}
+
 /** `window` fixes the time range, for a chart that belongs to one incident. */
 export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: Range }) {
   const { id, analysis } = useAnalysis();
@@ -77,9 +116,9 @@ export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: 
   const [seen, setSeen] = useState(false);
   const [loaded, setLoaded] = useState<{ data: SeriesResponse; range: Range | null } | null>(null);
   const [error, setError] = useState<{ message: string; range: Range | null } | null>(null);
-  const [drag, setDrag] = useState<Range | null>(null); // plot fractions 0 to 1
 
   const [t0, t1] = range ?? [0, analysis.duration_s];
+  const { handlers, overlay } = useTimeDrag([t0, t1], fixed ? null : (r) => useTime.getState().setRange(clampRange(r, analysis.duration_s)));
   const time = spec.kind === "time";
   const missing = spec.channels.filter((c) => !analysis.channels[c]);
   const names = spec.channels.filter((c) => analysis.channels[c]);
@@ -122,11 +161,6 @@ export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: 
     );
   }, [loaded, dark, spec, analysis, time]);
 
-  const fraction = (e: React.PointerEvent) => {
-    const box = plot.current!.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (e.clientX - box.left - LEFT) / (box.width - LEFT - RIGHT)));
-  };
-  const at = (f: number) => t0 + f * (t1 - t0);
   const stale = loaded && loaded.range !== range;
   const csv = `/api/flights/${id}/export.csv?names=${encodeURIComponent(nameKey)}`;
 
@@ -146,25 +180,7 @@ export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: 
 
       <div
         className={cn("relative h-64 touch-pan-y select-none", stale && !error && "opacity-60")}
-        {...(time && {
-          onPointerDown: (e: React.PointerEvent) => {
-            if (e.button) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            setDrag([fraction(e), fraction(e)]);
-          },
-          onPointerMove: (e: React.PointerEvent) => {
-            const f = fraction(e);
-            useTime.getState().setCursor(at(f));
-            if (drag) setDrag([drag[0], f]);
-          },
-          onPointerUp: () => {
-            if (!drag) return;
-            if (Math.abs(drag[1] - drag[0]) <= 0.02) useTime.getState().jump(at(drag[1]));
-            else if (!fixed) useTime.getState().setRange(clampRange([at(Math.min(...drag)), at(Math.max(...drag))], analysis.duration_s));
-            setDrag(null);
-          },
-          onPointerCancel: () => setDrag(null),
-        })}
+        {...(time && handlers)}
       >
         <div
           ref={plot} className="absolute inset-0" role="img"
@@ -172,9 +188,7 @@ export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: 
         />
         <div className="pointer-events-none absolute inset-y-0" style={{ left: LEFT, right: RIGHT }}>
           {time && <CursorLine t0={t0} t1={t1} />}
-          {drag && !fixed && (
-            <span className="absolute inset-y-0 border-x border-primary bg-primary/15" style={{ left: `${Math.min(...drag) * 100}%`, width: `${Math.abs(drag[1] - drag[0]) * 100}%` }} />
-          )}
+          {overlay}
         </div>
         {!names.length && <Overlay>This log has none of the channels for this chart.</Overlay>}
         {loaded && !Object.values(loaded.data).some((s) => s.t.length) && <Overlay>No samples in this time range</Overlay>}
@@ -185,12 +199,12 @@ export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: 
   );
 }
 
-const Overlay = ({ children }: { children: React.ReactNode }) => (
+export const Overlay = ({ children }: { children: React.ReactNode }) => (
   <p role="status" className="absolute inset-0 grid place-items-center bg-card/80 p-4 text-center">{children}</p>
 );
 
 /** Eight validated hues. Series past the eighth (12-cell packs) reuse a hue with a dashed line. */
-const seriesVar = (i: number) => slotVar((i % 8) + 1);
+export const seriesVar = (i: number) => slotVar((i % 8) + 1);
 const lineType = (i: number) => (i < 8 ? "solid" : "dashed");
 
 /** Written straight to the DOM: it moves on every frame of a replay. */
@@ -275,6 +289,12 @@ export function timeAxis([t0, t1]: Range, width: number) {
   };
 }
 
+/** Samples for a line. One alone between two gaps has no line, so it is drawn as a dot. */
+export function linePoints(s: SeriesResponse[string], zero = 0) {
+  const gap = (j: number) => s.v[j] === null || s.v[j] === undefined;
+  return s.t.map((t, j) => (!gap(j) && gap(j - 1) && gap(j + 1) ? { value: [t - zero, s.v[j]], symbol: "circle", symbolSize: 3 } : [t - zero, s.v[j]]));
+}
+
 function timeOption(spec: ChartSpec, data: SeriesResponse, a: Analysis, [t0, t1]: Range, width: number): echarts.EChartsCoreOption {
   const slots = modeSlots(a.modes);
   const markers = a.events.filter((e) => isMarker(e) && e.t >= t0 && e.t <= t1);
@@ -282,12 +302,10 @@ function timeOption(spec: ChartSpec, data: SeriesResponse, a: Analysis, [t0, t1]
   const series = spec.channels.flatMap((name, i) => {
     const s = data[name];
     if (!s) return [];
-    const gap = (j: number) => s.v[j] === null || s.v[j] === undefined;
     return [{
       name, type: "line", symbol: "none", connectNulls: false, silent: true,
       lineStyle: { width: 1.5, type: lineType(i) }, color: cssColor(seriesVar(i)),
-      // A sample alone between two gaps has no line, so draw it as a dot.
-      data: s.t.map((t, j) => (!gap(j) && gap(j - 1) && gap(j + 1) ? { value: [t, s.v[j]], symbol: "circle", symbolSize: 3 } : [t, s.v[j]])),
+      data: linePoints(s),
     }];
   });
 

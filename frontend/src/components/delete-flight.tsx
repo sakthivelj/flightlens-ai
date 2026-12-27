@@ -34,7 +34,7 @@ export function DeleteFlight({ id, filename, onDeleted }: { id: string; filename
       <AlertDialogContent>
         <AlertDialogTitle>Delete this flight?</AlertDialogTitle>
         <AlertDialogDescription>
-          {filename} and its analysis will be removed from the server. This cannot be undone.
+          {filename} and its analysis will be removed from the server, and its figures from any drone profile. This cannot be undone.
         </AlertDialogDescription>
         {error && <p role="alert" className="text-critical">{error}</p>}
         <div className="flex justify-end gap-2">

@@ -2,9 +2,9 @@
 
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
-import { persist } from "zustand/middleware";
+import { createJSONStorage, persist } from "zustand/middleware";
 import type { Range } from "./flight";
-import type { Analysis, Flight } from "./types";
+import type { Analysis, Flight, PerformanceGroup } from "./types";
 
 /** Time cursor and visible range shared by the flight strip, charts, map and timeline. */
 export const useTime = create<{
@@ -51,11 +51,56 @@ export interface HistoryEntry {
   vehicle: string | null;
   simulated: boolean;
   gone: boolean; // the server answered 404
+  drone?: string; // id of a drone profile
+  record?: FlightRecord; // absent until the flight was opened with version 0.3 or later
+}
+
+/** The figures of a flight, small enough to keep after the server has deleted the log. */
+export interface FlightRecord {
+  started_at: string | null;
+  firmware: string | null;
+  score: number | null;
+  basis: "airborne" | "armed" | "unknown";
+  values: Record<string, number>;
+}
+
+export interface Drone {
+  id: string;
+  name: string;
+  notes: string;
+}
+
+/** True after the browser refused to store something, so the pages can say that changes will be lost. */
+export const useStorageFull = create(() => false);
+const storage = createJSONStorage(() => ({
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+      useStorageFull.setState(false);
+    } catch {
+      useStorageFull.setState(true);
+    }
+  },
+  removeItem: (key) => localStorage.removeItem(key),
+}));
+
+function recordOf({ performance: p, source, score }: Analysis): FlightRecord | undefined {
+  return p && {
+    started_at: source.started_at, firmware: [source.firmware, source.firmware_version].filter(Boolean).join(" ") || null,
+    score: score.value, basis: p.basis,
+    values: Object.fromEntries(p.metrics.flatMap((m) => (typeof m.value === "number" ? [[m.key, m.value]] : []))),
+  };
 }
 
 /** Lives in this browser's localStorage only. */
 export const useHistory = create<{
   flights: HistoryEntry[];
+  drones: Drone[];
+  figures: Record<string, { label: string; unit: string; group: PerformanceGroup }>; // what the keys in FlightRecord.values mean
+  assign: (id: string, drone: string | undefined) => void;
+  saveDrone: (drone: Drone) => void;
+  removeDrone: (id: string) => void; // its flights stay in the list
   save: (f: Flight) => void;
   markGone: (id: string) => void;
   remove: (id: string) => void;
@@ -63,8 +108,21 @@ export const useHistory = create<{
   persist(
     (set) => ({
       flights: [],
+      drones: [],
+      figures: {},
+      assign: (id, drone) => set(({ flights }) => ({ flights: flights.map((f) => (f.id === id ? { ...f, drone } : f)) })),
+      saveDrone: (drone) => set(({ drones }) => ({
+        drones: drones.some((d) => d.id === drone.id) ? drones.map((d) => (d.id === drone.id ? drone : d)) : [...drones, drone],
+      })),
+      removeDrone: (id) => set(({ drones, flights }) => ({
+        drones: drones.filter((d) => d.id !== id),
+        flights: flights.map((f) => (f.drone === id ? { ...f, drone: undefined } : f)),
+      })),
       save: ({ id, filename, created_at, expires_at, analysis }) =>
-        set(({ flights }) => ({
+        set(({ flights, figures }) => ({
+          figures: analysis?.performance
+            ? { ...figures, ...Object.fromEntries(analysis.performance.metrics.map(({ key, label, unit, group }) => [key, { label, unit: unit || figures[key]?.unit || "", group }])) }
+            : figures,
           flights: [
             {
               id, filename, created_at, expires_at,
@@ -72,6 +130,8 @@ export const useHistory = create<{
               vehicle: analysis?.source.vehicle_type ?? analysis?.source.firmware ?? null,
               simulated: analysis?.source.simulated ?? false,
               gone: false,
+              drone: flights.find((f) => f.id === id)?.drone,
+              record: analysis ? recordOf(analysis) : undefined,
             },
             ...flights.filter((f) => f.id !== id),
           ].sort((a, b) => b.created_at.localeCompare(a.created_at)),
@@ -79,7 +139,7 @@ export const useHistory = create<{
       markGone: (id) => set(({ flights }) => ({ flights: flights.map((f) => (f.id === id ? { ...f, gone: true } : f)) })),
       remove: (id) => set(({ flights }) => ({ flights: flights.filter((f) => f.id !== id) })),
     }),
-    { name: "flightlens-history", partialize: ({ flights }) => ({ flights }) },
+    { name: "flightlens-history", storage, partialize: ({ flights, drones, figures }) => ({ flights, drones, figures }) },
   ),
 );
 

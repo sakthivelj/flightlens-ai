@@ -42,6 +42,7 @@ export interface Analysis {
   motors: Motors;
   spectrum: SpectrumSet;
   incidents: Incident[]; // sorted by t
+  performance?: Performance; // absent when a version before 0.3 made the analysis
   charts: ChartSpec[];
   channels: Record<string, ChannelInfo>;
   parameters: Record<string, number>;
@@ -70,6 +71,17 @@ export interface Metric {
   unit: string; // "" when unitless
   source: string; // e.g. "GPS.Spd"
   note: string; // how it was derived, or why it is missing
+}
+
+export type PerformanceGroup = "flight" | "battery" | "efficiency" | "vibration" | "motors" | "gps" | "tracking" | "warnings";
+
+/** Figures of the flight itself, without the time on the ground, so that flights can be compared. */
+export interface Performance {
+  armed: [number, number][] | null; // null: the log does not say
+  airborne: [number, number][] | null;
+  basis: "airborne" | "armed" | "unknown"; // the time that the figures cover
+  missing: string; // why there are no flight figures, or ""
+  metrics: (Metric & { group: PerformanceGroup })[];
 }
 
 export interface Score {

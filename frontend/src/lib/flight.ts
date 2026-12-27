@@ -20,13 +20,14 @@ export const bySeverity = (a: { status: Status }, b: { status: Status }) =>
 /** Seconds since log start as m:ss(.s) or h:mm:ss(.s). */
 export function fmtT(t: number, decimals = 1): string {
   const scale = 10 ** decimals;
-  const units = Math.round(Math.max(0, t) * scale);
+  const units = Math.round(Math.abs(t) * scale);
+  const sign = t < 0 && units ? "-" : "";
   const total = Math.floor(units / scale);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = String(total % 60).padStart(2, "0");
   const frac = decimals ? `.${String(units % scale).padStart(decimals, "0")}` : "";
-  return h ? `${h}:${String(m).padStart(2, "0")}:${s}${frac}` : `${m}:${s}${frac}`;
+  return sign + (h ? `${h}:${String(m).padStart(2, "0")}:${s}${frac}` : `${m}:${s}${frac}`);
 }
 
 export function fmtValue(v: number | string | null): string {

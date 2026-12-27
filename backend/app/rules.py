@@ -366,30 +366,38 @@ def capacity(f: Flight) -> Result:
     return Result("normal", "The battery kept more charge than your reserve limit.", f"{left:.0f} mAh left.", "medium", evidence, limits)
 
 
-@rule("BAT-003", "Battery internal resistance", "battery", ("BAT.Volt", "BAT.Curr"), "mΩ", 0.0, BATT_DOC, "battery_voltage",
-      version="1.2", firmware=("ArduPilot", "PX4"))
-def resistance(f: Flight) -> Result:
-    """Includes wiring and connectors. There is no universal limit, so the value is reported, not judged."""
+def battery_resistance(f: Flight) -> tuple[float, float, int] | str:
+    """(ohm, R² of the fit, samples) of the battery with its wiring, or why it cannot be estimated."""
     if "batt_curr" not in f.channels:
-        return insufficient("Resistance needs both voltage and current, and this log has no current data." if "batt_volt" in f.channels
-                            else f.battery_note, "BAT.Curr")
+        return "Resistance needs both voltage and current, and this log has no current data." if "batt_volt" in f.channels else f.battery_note
     number = f.batt_no["batt"] - 1
     x = f.log.get("BAT", "Volt", "Curr", inst=number)  # one record holds both values, and either can be unknown
     ok = inside(x["t"], f.window) & np.isfinite(x["Volt"]) & np.isfinite(x["Curr"])
     t, v, i, n = x["t"][ok], x["Volt"][ok].astype(float), x["Curr"][ok].astype(float), int(ok.sum())
     lo, hi = np.percentile(i, [5, 95]) if n else (0, 0)
     if n < 50 or hi - lo < max(3.0, 0.3 * float(i.mean())):
-        return insufficient("The load did not change enough during this flight to estimate battery resistance.",
-                            "at least 50 samples with a clear change in current")
+        return "The load did not change enough during this flight to estimate battery resistance."
     # Voltage falls with load (resistance) and with charge used. Fit both so discharge is not read as resistance.
     used = np.concatenate([[0], np.cumsum((i[1:] + i[:-1]) / 2 * np.diff(t))])
     A = np.column_stack([np.ones(n), -i, -used])
     fit, *_ = np.linalg.lstsq(A, v, rcond=None)
     r2 = 1 - float(((v - A @ fit) ** 2).sum()) / max(float(((v - v.mean()) ** 2).sum()), 1e-12)
     if fit[1] <= 0 or r2 < 0.5:
-        return insufficient("Voltage did not follow the load clearly enough to estimate battery resistance.",
-                            f"a clear voltage response to load (fit R² {r2:.2f})")
-    ohm = float(fit[1])
+        return f"Voltage did not follow the load clearly enough to estimate battery resistance (fit R² {r2:.2f})."
+    return float(fit[1]), r2, n
+
+
+@rule("BAT-003", "Battery internal resistance", "battery", ("BAT.Volt", "BAT.Curr"), "mΩ", 0.0, BATT_DOC, "battery_voltage",
+      version="1.2", firmware=("ArduPilot", "PX4"))
+def resistance(f: Flight) -> Result:
+    """Includes wiring and connectors. There is no universal limit, so the value is reported, not judged."""
+    if "batt_curr" not in f.channels:
+        return insufficient(battery_resistance(f), "BAT.Curr")
+    fit = battery_resistance(f)
+    if isinstance(fit, str):
+        return insufficient(fit, "at least 50 samples with a clear change in current, and a clear voltage response to it")
+    ohm, r2, n = fit
+    number = f.batt_no["batt"] - 1
     evidence = [(f"Estimated {ohm * 1000:.0f} mΩ, fit R² {r2:.2f}, from {n} samples", None, f"BAT[{number}].Volt, BAT[{number}].Curr")]
     bat = f.log.get("BAT", "Res", inst=number)
     if bat is not None and np.any(bat["Res"] > 0):

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { History, Upload } from "lucide-react";
+import { Drone, History, Upload } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import "./globals.css";
 
@@ -22,8 +22,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <header className="border-b bg-card">
           <nav aria-label="Main" className="flex h-13 items-center gap-1 px-3 sm:px-5">
             <Link href="/" className="mr-auto text-base font-bold">FlightLens AI</Link>
-            <Link href="/upload" className={navLink}><Upload className="size-4" aria-hidden />Upload</Link>
-            <Link href="/flights" className={navLink}><History className="size-4" aria-hidden />Flights</Link>
+            <Link href="/upload" className={navLink}><Upload className="hidden size-4 sm:block" aria-hidden />Upload</Link>
+            <Link href="/flights" className={navLink}><History className="hidden size-4 sm:block" aria-hidden />Flights</Link>
+            <Link href="/drones" className={navLink}><Drone className="hidden size-4 sm:block" aria-hidden />Drones</Link>
             <ThemeToggle />
           </nav>
         </header>

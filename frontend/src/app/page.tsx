@@ -8,6 +8,7 @@ const READS = [
   ["GPS", "Satellites, accuracy and outages. The path is broken where the fix was lost, not filled in."],
   ["Motors, EKF and frequency", "Motor outputs and saturation, the health of the position estimator, and the vibration spectrum when the log has the data."],
   ["Incidents", "What happened before a crash, failsafe or loss of altitude, with possible factors and what else could explain it."],
+  ["Several flights", "Up to six flights side by side: figures, graphs, warnings and changed settings. A drone profile follows one aircraft over time."],
   ["Events", "Modes, arming, errors, failsafes and messages in order, with recorded and inferred events kept apart."],
 ];
 
@@ -17,6 +18,7 @@ const SUPPORT = [
   [true, "PX4 ULog (.ulg)"],
   [true, "MAVLink telemetry (.tlog)"],
   [true, "3D flight replay"],
+  [true, "Flight comparison and drone profiles"],
   [false, "AI assistant"],
   [false, "User accounts"],
 ] as const;
@@ -25,7 +27,7 @@ const PRIVACY = [
   "Your log is sent to the server that runs this site. It usually contains exact locations. The uploaded file is removed after analysis, and the extracted data stays until the flight is deleted.",
   "There are no accounts. Anyone who has a flight's address can open it, so share that address with care.",
   "You can delete a flight at any time. The Flights page shows when each one is deleted automatically.",
-  "Your list of flights is stored in this browser, not on the server.",
+  "Your list of flights and your drone profiles are stored in this browser, not on the server.",
   "There is no analytics. The background map is off until you turn it on, because it contacts a map tile provider.",
 ];
 

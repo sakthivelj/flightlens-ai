@@ -346,7 +346,8 @@ class Flight:
 
         if (x := get("ATT", "Roll", "Pitch")):
             for ax in ("Roll", "Pitch", "Yaw"):
-                target = "Des" + ax if "Des" + ax in x else ax + "In"
+                # Before version 3.1.1 the targets had other names. YawIn was the pilot's stick, not a target.
+                target = "Des" + ax if "Des" + ax in x else "NavYaw" if ax == "Yaw" else ax + "In"
                 if ax in x:
                     add(ax.lower(), ax, "°", f"ATT.{ax}", x["t"], x[ax])
                 if target in x and (ax != "Yaw" or np.any(x[target])):
@@ -835,6 +836,7 @@ def relabel(x, origin: dict[str, str], key=None):
 
 def analyse(log: Log) -> tuple[dict, dict]:
     """The full analysis (see frontend/src/lib/types.ts) and the time series behind it."""
+    from . import performance
     from .rules import evaluate, score
 
     f = Flight(log)
@@ -874,6 +876,7 @@ def analyse(log: Log) -> tuple[dict, dict]:
         "motors": motors.summary(f),
         "spectrum": spectrum.analyse(f),
         "incidents": incidents.investigate(f, findings, events),
+        "performance": {**performance.periods(f), **performance.measure(f, findings)},
         "charts": charts,
         "channels": {n: {"label": c["label"], "unit": c["unit"], "source": c["source"], "count": len(c["t"]),
                          "rate_hz": round((len(c["t"]) - 1) / np.ptp(c["t"]), 2) if len(c["t"]) > 1 and np.ptp(c["t"]) else 0.0}
