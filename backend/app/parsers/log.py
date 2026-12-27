@@ -73,6 +73,8 @@ class Columns:
                 if np.isnan(v).all():
                     continue
             out[col] = v
+            if "I" in keys:
+                self.origin.setdefault(f"{name}[{keys['I']}].{col}", got[1])
             self.origin.setdefault(f"{name}.{col}", got[1])
         if not out or not len(t):
             return

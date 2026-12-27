@@ -501,11 +501,19 @@ def heights(f, t):
 
 def stopped_in_air(f, e):
     """Whether a recorded motor stop is more than the end of a landing."""
+    if f.airborne is not None:  # is_flying() still counts the second after a landing, but here the landing decides
+        i = bisect_right(f.airborne, (e["t"] + 0.05, np.inf)) - 1
+        if i < 0 or e["t"] > f.airborne[i][1] + 0.05:
+            return False
     if e["title"] == "Motor interlock disabled":  # also written at every disarm; on a helicopter it starts an autorotation
         i = bisect_right(f.armed or [], (e["t"], np.inf)) - 1
         if f.vehicle != "Multicopter" or i < 0 or e["t"] > f.armed[i][1] - 0.5:
             return False
     return e["title"] == "Parachute released" or min((h for _, h in heights(f, e["t"])), default=np.inf) > IN_AIR_M
+
+
+def stops_in_air(f):
+    return [e for e in f.while_armed() if record_kind(e) == "disarm_in_air" and stopped_in_air(f, e)]
 
 
 def recorded(f):

@@ -371,3 +371,9 @@ def test_older_px4_shows_raw_outputs_only():
 def test_camera_outputs_are_not_motors():
     r = analyse(parse(LOGS / "copter_v34.tlog"))[0]
     assert [x["number"] for x in r["motors"]["motors"]] == [1, 2, 3, 4]  # outputs 7 and 8 move a camera
+
+
+@pytest.mark.skipif(not (LOGS / "pyulog_small.ulg").exists(), reason="run fetch_real_logs.py first")
+def test_second_battery_keeps_its_number_in_the_source():
+    c = analyse(parse(LOGS / "pyulog_small.ulg"))[0]["channels"]
+    assert c["batt_volt"]["source"] == "battery_status.voltage_v" and c["batt2_volt"]["source"] == "battery_status.voltage_v[1]"

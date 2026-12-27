@@ -394,11 +394,19 @@ def _mission(c, p, me, px, last_armed, warnings) -> None:
     use = ~mine | (later > 0)  # a vehicle can be asked for the number alone
     starts = np.concatenate([counted[use], rows("MISSION_CLEAR_ALL")[2]])
     sizes = np.concatenate([m["count"][use].astype(int), np.zeros(len(starts) - use.sum(), int)])[np.argsort(starts)]
+    read_back = np.concatenate([mine[use], np.zeros(len(starts) - use.sum(), bool)])[np.argsort(starts)]
     starts, first, stop = np.sort(starts), 0, len(p.id)
+
+    def received(i):
+        a, b = starts[i], np.append(starts, len(p.id))[i + 1]
+        return len(np.unique(np.concatenate([x[1]["seq"][(x[2] > a) & (x[2] < b)] for x in items.values()])))
+
     if len(starts):
         i = max(np.searchsorted(starts, last_armed, "right") - 1, 0)
+        got = received(i)
+        if got < sizes[i] and read_back[i] and i and sizes[i - 1] == sizes[i] and received(i - 1) == sizes[i]:
+            i, got = i - 1, sizes[i]  # an unfinished read-back does not replace the complete mission before it
         first, stop = starts[i], np.append(starts, stop)[i + 1]
-        got = len(np.unique(np.concatenate([x[1]["seq"][(x[2] > first) & (x[2] < stop)] for x in items.values()])))
         if got < sizes[i]:
             warnings.append(f"Only {got} of {sizes[i]} mission items were received, so the planned route is not complete.")
     for name, (t, m, k, _) in items.items():
@@ -410,7 +418,8 @@ def _mission(c, p, me, px, last_armed, warnings) -> None:
         # PX4 has no home item
         c.add("CMD", t, {"CNum": (m["seq"].astype(float) + px, f"{name}.seq"), "CId": (m["command"], f"{name}.command"),
                          "Lat": (_known(lat, none), f"{name}.x"), "Lng": (_known(lon, none), f"{name}.y"),
-                         "Alt": (_known(m["z"], none), f"{name}.z")})
+                         "Alt": (_known(m["z"], none), f"{name}.z"),
+                         "Prm1": (m["param1"], f"{name}.param1"), "Prm2": (m["param2"], f"{name}.param2")})
     t, h, _ = p.get("HOME_POSITION", me)
     ok = (h["latitude"] != 0) | (h["longitude"] != 0)
     c.add("ORGN", t[ok], {"Type": (np.ones(int(ok.sum())), "HOME_POSITION.latitude"),

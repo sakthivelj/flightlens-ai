@@ -390,6 +390,14 @@ def test_motor_stop_after_landing_is_normal(tmp_path):
     assert investigate(log_with(tmp_path, change)) == []
 
 
+def test_motor_stop_after_landing_on_higher_ground_is_normal(tmp_path):
+    def change(log):
+        events(log, (6, 10), (8, 28), (48.0, 18), (48.7, 54), (55, 11))
+        heights(log, lambda t: np.interp(t, [8, 15, 40, 48], [0, 20, 20, 5]))
+
+    assert investigate(log_with(tmp_path, change)) == []
+
+
 def test_kill_switch_of_px4(tmp_path):
     def change(log):
         log.autopilot = "PX4"

@@ -403,17 +403,22 @@ class Flight:
                 add(f"acc_{ax.lower()}", f"Acceleration {ax}", "m/s²", f"IMU[0].Acc{ax}", x["t"], x[f"Acc{ax}"])
 
     def _battery_channels(self):
+        """The first two batteries that measured a voltage. `batt_no` holds the monitor number, which also names its settings."""
         self.battery_note = "No battery records in this log."
-        for i in range(2):
+        self.batt_no = {}
+        for i in range(9):
+            if len(self.batt_no) == 2:
+                break
             x = self.log.get("BAT", "Volt", inst=i)
             if not x:
                 continue
-            n, tag, src = ("batt", "", f"BAT[{i}]") if i == 0 else (f"batt{i + 1}", f" {i + 1}", f"BAT[{i}]")
+            n, tag, src = "batt2" if self.batt_no else "batt", f" {i + 1}" if i else "", f"BAT[{i}]"
             t, volt = x["t"], x["Volt"].astype(float)
             if not np.any(volt > 2.5):  # an unconnected input floats at a volt or so
-                if i == 0:
+                if not self.batt_no:
                     self.battery_note = "The log has battery records but no voltage: the battery monitor was not connected or not set up."
                 continue
+            self.batt_no[n] = i + 1
             self.add(f"{n}_volt", f"Battery{tag} voltage", "V", f"{src}.Volt", t, volt)
             if "VoltR" in x and np.any(x["VoltR"] > 1):
                 self.add(f"{n}_volt_rest", f"Battery{tag} resting voltage (estimated)", "V", f"{src}.VoltR", t, x["VoltR"])
@@ -428,15 +433,23 @@ class Flight:
                     self.add(f"{n}_wh", f"Battery{tag} energy used", "Wh", f"{src}.EnrgTot", t, x["EnrgTot"])
             if "Temp" in x and np.any(x["Temp"]):
                 self.add(f"{n}_temp", f"Battery{tag} temperature", "°C", f"{src}.Temp", t, x["Temp"])
-        c = self.log.get("BCL")
+        c, main = self.log.get("BCL"), self.batt_no.get("batt", 1) - 1
+        self.cells = []
         if c:
-            sel = c["I"] == 0 if "I" in c else np.ones(len(c["t"]), bool)
+            sel = c["I"] == main if "I" in c else np.ones(len(c["t"]), bool)
             for k in range(1, 13):
                 v = c.get(f"V{k}")
                 if v is not None and sel.any():
                     v = v[sel].astype(float) / 1000
                     v[(v < 0.5) | (v > 6)] = np.nan  # 0 or 65535 means the cell is not fitted
-                    self.add(f"cell_{k}", f"Cell {k}", "V", f"BCL[0].V{k}", c["t"][sel], v)
+                    self.add(f"cell_{k}", f"Cell {k}", "V", f"BCL[{main}].V{k}", c["t"][sel], v)
+                    if f"cell_{k}" in self.channels:
+                        self.cells.append(v)
+            self.cells_t = c["t"][sel]
+
+    def batt_prefix(self, key="batt") -> str:
+        n = self.batt_no.get(key, 1)
+        return "BATT" if n == 1 else f"BATT{n}"
 
     def value(self, name, ranges=None):
         """(t, v) of a channel, limited to `ranges`."""
@@ -644,8 +657,9 @@ class Flight:
         out.append(M("avg_current", "Average current", float(i.mean()) if len(i) else None, "A", "BAT.Curr", "" if len(i) else no_i))
         t, q = self.value("batt_mah")
         used = float(q.max() - q[0]) if len(q) else None
-        cap = self.param("BATT_CAPACITY")
-        note = (NO_CHARGE if has_i else no_i) if used is None else f"Configured capacity is {cap:.0f} mAh (BATT_CAPACITY)." if cap else ""
+        name = f"{self.batt_prefix()}_CAPACITY"
+        cap = self.param(name)
+        note = (NO_CHARGE if has_i else no_i) if used is None else f"Configured capacity is {cap:.0f} mAh ({name})." if cap else ""
         out.append(M("mah", "Battery capacity used", used, "mAh", "BAT.CurrTot", note, 0))
         t, e = self.value("batt_wh")
         if len(e):
@@ -655,11 +669,9 @@ class Flight:
             wh = float(np.trapezoid(p, t) / 3600) if len(p) > 1 else None
             out.append(M("wh", "Energy used", wh, "Wh", "integral of BAT.Volt x BAT.Curr", no_i if wh is None else ""))
         out.append(self._peak("max_temp", "Maximum battery temperature", "batt_temp", np.argmax))
-        cells = [c for k, c in self.channels.items() if k.startswith("cell_")]
+        cells, t = self.cells, getattr(self, "cells_t", None)
         if len(cells) > 1:
-            t = max((c["t"] for c in cells), key=len)  # a cell can lack values, so pair the cells by time
-            v = np.array([nearest(c["t"], c["v"], t, 0.01) for c in cells])
-            spread = np.fmax.reduce(v) - np.fmin.reduce(v)
+            spread = np.nan_to_num(np.fmax.reduce(cells) - np.fmin.reduce(cells))  # a cell can lack values
             k = spread.argmax()
             out.append(M("cell_spread", "Largest cell difference", spread[k] * 1000, "mV", "BCL",
                          f"Highest minus lowest of {len(cells)} cells, at {clock(t[k])}.", 0))
@@ -812,6 +824,9 @@ def relabel(x, origin: dict[str, str], key=None):
         # A name that has no counterpart in the uploaded file is dropped, so that nobody looks for it there.
         parts = [(p, BARE.fullmatch(p)) for p in re.split(r", | / | to ", x)]
         name = lambda m: origin.get(f"{m[1]}.{m[3]}" if m[3] else m[1])
+        m = RECORD.fullmatch(x)
+        if m and m[2] and (exact := origin.get(x)):  # a second receiver can come from another message, which then needs no number
+            return exact + (m[2] if exact == origin.get(f"{m[1]}.{m[3]}") and m[2] != "[0]" else "")
         x = ", ".join(dict.fromkeys(name(m) + (m[2] or "") if m else p for p, m in parts if not m or name(m)))
     if isinstance(x, str) and key in ("source", "technical", "note", "missing", "simple", "detail", "text", "output"):
         return RECORD.sub(lambda m: origin.get(m[1] + "." + m[3], origin.get(m[1], m[1]) + "." + m[3]) + (m[2] or ""), x)
@@ -831,6 +846,10 @@ def analyse(log: Log) -> tuple[dict, dict]:
         for r in findings if r["status"] in ("warning", "critical") and r["rule_id"] in DETECTED for a, b in r["intervals"][:20]]
     events.sort(key=lambda e: e["t"])
     warnings = log.warnings + f.warnings
+    if f.vehicle in ("Multicopter", "Helicopter", "Fixed-wing", "VTOL") and f.window and "alt" in f.channels \
+            and incidents.descent_limit(f)[0] is None:
+        warnings.append("No verified descent limit is known for this vehicle, so a sudden loss of altitude is only looked for "
+                        "while control was lost.")
     if len(events) > MAX_EVENTS:  # drop plain messages first, never warnings
         keep = {id(e) for e in sorted(events, key=lambda e: e["status"] == "information")[:MAX_EVENTS]}
         warnings.append(f"The timeline shows {MAX_EVENTS:,} of {len(events):,} entries. All warnings are included.")

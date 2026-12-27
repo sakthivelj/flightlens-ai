@@ -29,7 +29,7 @@ Counts increases only. A counter that starts above zero is not blamed on this fl
 
 ## BAT-001 Battery voltage against your limits
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: BAT.Volt, BATT_LOW_VOLT, BATT_CRT_VOLT
@@ -41,7 +41,7 @@ Uses the limits set on this vehicle, for up to two batteries. It cannot tell whe
 
 ## BAT-002 Battery capacity used
 
-- Version: 1.2
+- Version: 1.3
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: BAT.CurrTot, BATT_CAPACITY
@@ -52,7 +52,7 @@ Only as good as the current sensor calibration and the BATT_CAPACITY setting.
 
 ## BAT-003 Battery internal resistance
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: BAT.Volt, BAT.Curr
@@ -116,7 +116,7 @@ Compares each step in position with the speed the same receiver reported.
 
 ## EVT-001 Crash or loss of control
 
-- Version: 1.2
+- Version: 1.3
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR, EV

@@ -227,7 +227,7 @@ def channels(f) -> None:
         if len(near):  # the two start from different zero heights
             f.add("ekf_baro", "EKF height minus barometer height", "m", f"-{p}1.PD - BARO.Alt, zero at takeoff", x["t"], d - np.median(near))
     for i, m in _compasses(f).items():
-        f.add(f"mag_field_{i + 1}", f"Magnetic field, compass {i + 1}", _field_unit(f), f"length of MAG[{i}].MagX, MagY, MagZ", m["t"], _length(m))
+        f.add(f"mag_field_{i + 1}", f"Magnetic field, compass {i + 1}", _field_unit(f), f"MAG[{i}].MagX, MAG[{i}].MagY, MAG[{i}].MagZ", m["t"], _length(m))
     if (gps := _apart(f)):
         f.add("gps_apart", "Distance between two GPS receivers", "m", "GPS[{}] and GPS[{}] position".format(*gps[2]), gps[0], gps[1])
 
@@ -494,7 +494,7 @@ def lane_switches(f):
     p, changes = f.ekf_family, _switches(f)
     texts = [(s[:100], t, "MSG") for t, s in f.log.messages if re.search(r"lane switch", s, re.I) and A.inside(np.array([t]), f.window)[0]]
     if changes is None and not texts:
-        return R.insufficient("The log does not say which EKF core was in use.", "XKF4.PI while flying")
+        return R.insufficient("The log does not say which EKF core was in use.", "the core in use")
     if changes or texts:
         evidence = [(f"Core {a + 1} to core {b + 1}", t, f"{p}4.PI") for t, a, b in (changes or [])[:10]] + texts[:10]
         return R.Result("warning", "The autopilot changed to a backup position estimate in flight. This is a safety feature, but something made the first one look worse.",
@@ -516,7 +516,7 @@ def resets(f):
         return R.insufficient(f.ekf_note, "XKF4.OFN")
     p, found = f.ekf_family, _resets(f)
     if found is None:
-        return R.insufficient("The log has no record of position resets during the flight.", "XKF4.OFN and OFE while flying")
+        return R.insufficient("The log has no record of position resets during the flight.", "position resets")
     other = [(e["title"], e["t"], e["source"]) for e in f.events
              if e["source"] == "EV" and e["title"] in ("EKF altitude reset", "EKF yaw reset") and A.inside(np.array([e["t"]]), f.window)[0]]
     limits = [("Counted as large above", 5, "m", R.OURS, None)]
@@ -541,7 +541,7 @@ def faults(f):
     k = A.inside(x["t"], f.window) if x and "FS" in x and "TS" in x else np.array([], bool)
     k = k & np.isfinite(x["FS"] + x["TS"]) if len(k) else k
     if k.sum() < 2:
-        return R.insufficient("There are no EKF fault records during the flight.", "XKF4.FS and TS while flying")
+        return R.insufficient("There are no EKF fault records during the flight.", "EKF faults and timeouts")
     t, fs, ts = x["t"][k], bits(x["FS"][k]), bits(x["TS"][k])
     evidence, bad, unused, serious = [], [], [], False
     for bit, text in enumerate(FAULTS):

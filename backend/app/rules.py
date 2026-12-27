@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .analysis import ENOUGH, NO_CHARGE, VIBE_VEHICLES, Flight, between, clock, covered, distance_m, inside, nearest, spans
+from . import incidents
 from .incidents import IDLE
 from .ardupilot import FAILSAFE_REASONS, FAILSAFES, SEVERE, SUBSYSTEMS, error_text
 
@@ -264,13 +265,13 @@ def clipping(f: Flight) -> Result:
 
 
 @rule("BAT-001", "Battery voltage against your limits", "battery", ("BAT.Volt", "BATT_LOW_VOLT", "BATT_CRT_VOLT"), "V", 10.0,
-      BATT_DOC, "battery_voltage", version="1.1", covers=("batt_volt", "batt2_volt"))
+      BATT_DOC, "battery_voltage", version="1.2", covers=("batt_volt", "batt2_volt"))
 def low_voltage(f: Flight) -> Result:
     """Uses the limits set on this vehicle, for up to two batteries. It cannot tell whether those limits suit the battery."""
-    found = [i for i, n in ((1, "batt_volt"), (2, "batt2_volt")) if n in f.channels]
+    found = list(f.batt_no.values())
     if not found:
         return insufficient(f.battery_note, "BAT.Volt")
-    results = [_low_voltage(f, i) for i in found]
+    results = [_low_voltage(f, key) for key in f.batt_no]
     if len(results) == 1:
         return results[0]
     for i, r in zip(found, results):
@@ -287,8 +288,8 @@ def low_voltage(f: Flight) -> Result:
     return worst
 
 
-def _low_voltage(f: Flight, number: int) -> Result:
-    P, name = ("BATT", "batt_volt") if number == 1 else ("BATT2", "batt2_volt")
+def _low_voltage(f: Flight, key: str) -> Result:
+    P, name, number = f.batt_prefix(key), f"{key}_volt", f.batt_no[key]
     low, crit = f.param(f"{P}_LOW_VOLT", *(["FS_BATT_VOLTAGE"] if number == 1 else [])) or 0, f.param(f"{P}_CRT_VOLT") or 0
     if low <= 0 and crit <= 0:
         return insufficient("No low-voltage limit is set on this vehicle, so the voltage cannot be judged. Consider setting one.",
@@ -330,7 +331,7 @@ def _low_voltage(f: Flight, number: int) -> Result:
 
 
 @rule("BAT-002", "Battery capacity used", "battery", ("BAT.CurrTot", "BATT_CAPACITY"), "mAh", 0.0, BATT_DOC, "battery_used",
-      version="1.2", covers=("batt_mah",))
+      version="1.3", covers=("batt_mah",))
 def capacity(f: Flight) -> Result:
     """Only as good as the current sensor calibration and the BATT_CAPACITY setting."""
     if "batt_mah" not in f.channels and "batt_curr" in f.channels:
@@ -338,17 +339,18 @@ def capacity(f: Flight) -> Result:
     if "batt_mah" not in f.channels:
         return insufficient("This log has no current sensor data, so the capacity used is unknown." if "batt_volt" in f.channels
                             else f.battery_note, "BAT.Curr / BAT.CurrTot")
-    cap = f.param("BATT_CAPACITY") or 0
+    P, number = f.batt_prefix(), f.batt_no["batt"]
+    cap = f.param(f"{P}_CAPACITY") or 0
     if cap <= 0:
-        return insufficient("The battery capacity is not set on this vehicle.", "BATT_CAPACITY")
+        return insufficient("The battery capacity is not set on this vehicle.", f"{P}_CAPACITY")
     t, q = f.value("batt_mah")
     used, left = float(q.max()), cap - float(q.max())
-    low, crit = f.param("BATT_LOW_MAH", "FS_BATT_MAH") or 0, f.param("BATT_CRT_MAH") or 0
-    evidence = [(f"{used:.0f} mAh used since power-up, {used / cap:.0%} of {cap:.0f} mAh", t[q.argmax()], "BAT[0].CurrTot")]
-    limits = [("Battery capacity", cap, "mAh", f"BATT_CAPACITY, {YOURS}", BATT_DOC)]
+    low, crit = f.param(f"{P}_LOW_MAH", *(["FS_BATT_MAH"] if number == 1 else [])) or 0, f.param(f"{P}_CRT_MAH") or 0
+    evidence = [(f"{used:.0f} mAh used since power-up, {used / cap:.0%} of {cap:.0f} mAh", t[q.argmax()], f"BAT[{number - 1}].CurrTot")]
+    limits = [("Battery capacity", cap, "mAh", f"{P}_CAPACITY, {YOURS}", BATT_DOC)]
     limits += [(n, x, "mAh left", f"{p}, {YOURS}", BATT_DOC) for n, x, p in
-               (("Low battery", low, "BATT_LOW_MAH"), ("Critical battery", crit, "BATT_CRT_MAH")) if x > 0]
-    check = ["Check that BATT_CAPACITY matches the battery you flew.", "Compare the used mAh with what the charger puts back."]
+               (("Low battery", low, f"{P}_LOW_MAH"), ("Critical battery", crit, f"{P}_CRT_MAH")) if x > 0]
+    check = [f"Check that {P}_CAPACITY matches the battery you flew.", "Compare the used mAh with what the charger puts back."]
     if used > cap:
         return Result("warning", "More charge was used than the battery is set to hold. The setting, the sensor or the battery needs checking.",
                       f"{used:.0f} mAh used against {cap:.0f} mAh configured.", "medium", evidence, limits, inspection=check)
@@ -360,21 +362,21 @@ def capacity(f: Flight) -> Result:
                       "medium", evidence, limits, inspection=check)
     if low <= 0 and crit <= 0:
         return Result("information", f"About {used / cap:.0%} of the configured battery capacity was used. No reserve limit is set to compare with.",
-                      "BATT_LOW_MAH and BATT_CRT_MAH are zero.", "medium", evidence, limits)
+                      f"{P}_LOW_MAH and {P}_CRT_MAH are zero.", "medium", evidence, limits)
     return Result("normal", "The battery kept more charge than your reserve limit.", f"{left:.0f} mAh left.", "medium", evidence, limits)
 
 
 @rule("BAT-003", "Battery internal resistance", "battery", ("BAT.Volt", "BAT.Curr"), "mΩ", 0.0, BATT_DOC, "battery_voltage",
-      version="1.1", firmware=("ArduPilot", "PX4"))
+      version="1.2", firmware=("ArduPilot", "PX4"))
 def resistance(f: Flight) -> Result:
     """Includes wiring and connectors. There is no universal limit, so the value is reported, not judged."""
     if "batt_curr" not in f.channels:
         return insufficient("Resistance needs both voltage and current, and this log has no current data." if "batt_volt" in f.channels
                             else f.battery_note, "BAT.Curr")
-    t, i = f.value("batt_curr", f.window)
-    v = nearest(*f.value("batt_volt"), t, 0.01)  # by time: either value can be unknown in some records
-    ok = np.isfinite(v)
-    t, v, i, n = t[ok], v[ok], i[ok], int(ok.sum())
+    number = f.batt_no["batt"] - 1
+    x = f.log.get("BAT", "Volt", "Curr", inst=number)  # one record holds both values, and either can be unknown
+    ok = inside(x["t"], f.window) & np.isfinite(x["Volt"]) & np.isfinite(x["Curr"])
+    t, v, i, n = x["t"][ok], x["Volt"][ok].astype(float), x["Curr"][ok].astype(float), int(ok.sum())
     lo, hi = np.percentile(i, [5, 95]) if n else (0, 0)
     if n < 50 or hi - lo < max(3.0, 0.3 * float(i.mean())):
         return insufficient("The load did not change enough during this flight to estimate battery resistance.",
@@ -388,10 +390,10 @@ def resistance(f: Flight) -> Result:
         return insufficient("Voltage did not follow the load clearly enough to estimate battery resistance.",
                             f"a clear voltage response to load (fit R² {r2:.2f})")
     ohm = float(fit[1])
-    evidence = [(f"Estimated {ohm * 1000:.0f} mΩ, fit R² {r2:.2f}, from {n} samples", None, "BAT[0].Volt, BAT[0].Curr")]
-    bat = f.log.get("BAT", "Res", inst=0)
+    evidence = [(f"Estimated {ohm * 1000:.0f} mΩ, fit R² {r2:.2f}, from {n} samples", None, f"BAT[{number}].Volt, BAT[{number}].Curr")]
+    bat = f.log.get("BAT", "Res", inst=number)
     if bat is not None and np.any(bat["Res"] > 0):
-        evidence.append((f"The autopilot's own estimate: {np.median(bat['Res'][bat['Res'] > 0]) * 1000:.0f} mΩ", None, "BAT[0].Res"))
+        evidence.append((f"The autopilot's own estimate: {np.median(bat['Res'][bat['Res'] > 0]) * 1000:.0f} mΩ", None, f"BAT[{number}].Res"))
     return Result("information", f"The battery and its wiring have a resistance of about {ohm * 1000:.0f} mΩ. "
                   "Compare this between flights: a steady rise suggests an ageing battery.",
                   f"Voltage drops about {ohm * 10:.2f} V for every 10 A. No published limit applies to every battery, so this is not judged.",
@@ -554,12 +556,19 @@ def _records_events(f: Flight) -> bool:
     return any(f.log.get(n) for n in ("MODE", "EV", "ERR"))
 
 
-@rule("EVT-001", "Crash or loss of control", "flight", ("ERR", "EV"), "", 0.0, "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/crash_check.cpp", "altitude", version="1.2", any_length=True)
+@rule("EVT-001", "Crash or loss of control", "flight", ("ERR", "EV"), "", 0.0, "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/crash_check.cpp", "altitude", version="1.3", any_length=True)
 def crash(f: Flight) -> Result:
     """Reports what the autopilot detected. A crash that it did not detect will not appear here."""
     if not _records_events(f):
         return insufficient("This log has no event records.", "ERR, EV or MODE")
     hits = _errors(f, lambda s: s in (12, 25)) + f.while_armed("crash")
+    stops = incidents.stops_in_air(f)
+    if stops and not hits:
+        return Result("critical", "The autopilot recorded that the motors were stopped or the parachute was released in the air.",
+                      "This is a recorded order. The log does not show who or what gave it.", "high",
+                      [(e["title"], e["t"], e["source"]) for e in stops[:10]],
+                      intervals=[(max(0, e["t"] - 10), e["t"]) for e in stops[:5]],
+                      inspection=["Do not fly again before a full inspection.", "Check propellers, motors, arms and all connectors."])
     if not hits and f.log.lossy:
         return insufficient("No crash message was found, but a telemetry log can miss one.", "the flight controller's own log")
     if not hits and f.firmware == "ArduPlane":

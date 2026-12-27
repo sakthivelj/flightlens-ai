@@ -486,6 +486,13 @@ def test_missions_are_not_mixed(tmp_path):
     tl.add(43, mav.MAVLink_mission_clear_all_message(1, 1), (255, 190))
     assert route(tl)[0] == [(1, 46), (2, 46)]
     tl = Tlog()
+    upload(tl, -4, 7, 47)
+    tl.flight(autopilot=3, mode=3)
+    tl.add(20, mav.MAVLink_mission_count_message(255, 190, 7))  # a read-back that breaks off
+    tl.add(20.1, mav.MAVLink_mission_item_int_message(255, 190, 0, 3, 16, 0, 1, 0, 0, 0, 0, 470000000, 85000000, 9))
+    points, warnings = route(tl)
+    assert len(points) == 6 and not any("mission items were received" in w for w in warnings)
+    tl = Tlog()
     upload(tl, -4, 7, 47, sent=4)
     points, warnings = route(tl.flight(autopilot=3, mode=3))
     assert len(points) == 3 and any("Only 4 of 7 mission items" in w for w in warnings)
@@ -497,8 +504,10 @@ def test_second_battery_keeps_its_number(tmp_path):
         tl.add(t + .5, mav.MAVLink_battery_status_message(1, 0, 0, 30000, [11000] + [65535] * 9, 500, 10, -1, 50))
     for n, v in ((b"BATT_LOW_VOLT", 14), (b"BATT2_LOW_VOLT", 10)):
         tl.add(20, mav.MAVLink_param_value_message(n, v, 9, 1, 0))
-    log, _, f = study(tl.save(tmp_path / "a"))
+    log, r, f = study(tl.save(tmp_path / "a"))
     assert f["BAT-001"]["status"] == "normal" and set(log.tables["BAT"]["I"]) == {1}
+    battery = {m["key"]: m for m in r["battery"]}
+    assert battery["min_volt"]["value"] == 11 and "No battery" not in str(battery)  # the only battery is the main one
     assert "Temp" not in log.tables["BAT"] and any("temperatures that are impossible" in w for w in log.warnings)  # 300 °C
 
 
