@@ -105,3 +105,11 @@ The API is documented at http://localhost:8000/api/docs while it runs. See also 
 - The uploaded log is deleted as soon as it is analysed. Only the results are kept.
 - Results are deleted after 30 days, or at once when you press Delete.
 - The map shows no background by default. Turning it on tells the map provider roughly where the flight was.
+
+## Licence and commercial use
+
+FlightLens AI is source available under the [PolyForm Noncommercial License 1.0.0](LICENSE.md). It is free for non-commercial use, such as hobby flying, personal study, teaching and public research. You may change it and share it on the same terms.
+
+**Commercial use needs a paid licence.** To ask for one, [open an issue](https://github.com/sakthivelj/flightlens-ai/issues/new?title=Commercial%20licence%20request). Issues are public, so do not put confidential details in it.
+
+Libraries, fonts and example logs from other projects keep their own licences.
