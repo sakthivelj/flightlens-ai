@@ -37,6 +37,10 @@ export interface Analysis {
   track: Track;
   battery: Metric[];
   vibration: Metric[];
+  ekf: Metric[];
+  motors: Motors;
+  spectrum: SpectrumSet;
+  incidents: Incident[]; // sorted by t
   charts: ChartSpec[];
   channels: Record<string, ChannelInfo>;
   parameters: Record<string, number>;
@@ -85,7 +89,7 @@ export interface Finding {
   rule_id: string;
   rule_version: string;
   name: string;
-  category: "battery" | "vibration" | "gps" | "power" | "failsafe" | "sensors" | "flight" | "log";
+  category: "battery" | "vibration" | "gps" | "power" | "failsafe" | "sensors" | "flight" | "log" | "ekf" | "motors";
   status: Status;
   confidence: "low" | "medium" | "high" | null;
   simple: string; // beginner explanation
@@ -122,12 +126,72 @@ export interface Track {
   takeoff: { t: number; lat: number; lon: number } | null;
   landing: { t: number; lat: number; lon: number } | null;
   outages: [number, number][];
+  waypoints: { seq: number; name: string; lat: number; lon: number; alt: number | null }[]; // mission items with a position; [] if none
+}
+
+export interface Motors {
+  note: string; // what was available, or why nothing is
+  layout: { name: string; source: string } | null; // null: the motor positions are not verified, so do not draw them
+  motors: {
+    number: number; // motor number of the autopilot, from 1
+    output: string; // "RCOU.C1"
+    x: number | null; // right of centre, -1..1. null when layout is null
+    y: number | null; // ahead of centre, -1..1
+    spin: "cw" | "ccw" | null; // seen from above
+    mean_pct: number | null; // mean output in flight, 0-100 % of the configured range
+    max_pct: number | null;
+    saturated_pct: number | null; // share of the flight at the upper limit
+    rpm: number | null; // median in flight
+    temp_max: number | null; // ESC, degrees C
+    current: number | null; // mean, A
+  }[];
+  metrics: Metric[];
+}
+
+export interface SpectrumSet {
+  note: string; // what was analysed, or why frequency analysis is not possible for this log
+  sources: Spectrum[];
+}
+
+export interface Spectrum {
+  id: string;
+  label: string; // "Accelerometer, IMU 1"
+  source: string; // "ISBD" or "IMU[0]"
+  unit: string; // of psd: "dB, (m/s²)²/Hz"
+  sample_hz: number;
+  resolution_hz: number;
+  windows: number; // averaged
+  freqs: number[]; // Hz, at most 512
+  psd: { x: number[]; y: number[]; z: number[] }; // same length as freqs
+  peaks: { axis: "x" | "y" | "z"; hz: number; level: number; note: string }[]; // strongest first
+  markers: { hz: number; label: string }[]; // e.g. measured motor speed, notch filter centre
+  spectrogram: { t: number[]; f: number[]; db: (number | null)[][] } | null; // db[time][frequency], at most 160 x 128
+}
+
+export interface Incident {
+  id: string; // stable within one analysis: "crash-1"
+  kind: string; // "crash", "altitude_loss", "battery_failsafe", ...
+  title: string;
+  t: number;
+  t_end: number;
+  status: Status; // critical | warning | information
+  confirmed: boolean; // true: the autopilot recorded it. false: a rule inferred it from the data.
+  confidence: "low" | "medium" | "high"; // that the incident happened
+  summary: string;
+  window: [number, number]; // up to 30 s before and 10 s after, cut to the log
+  evidence: { text: string; t: number | null; source: string }[];
+  before: { t: number; text: string; source: string; confirmed: boolean }[]; // what came before it, in order
+  factors: { text: string; confidence: "low" | "medium" | "high"; evidence: { text: string; t: number | null; source: string }[] }[]; // possible, never proven
+  alternatives: string[]; // other explanations that fit the same data
+  missing: string[]; // telemetry that would help to decide
+  inspection: string[];
+  charts: string[]; // ChartSpec ids worth opening
 }
 
 export interface ChartSpec {
   id: string; // "battery_voltage"
   title: string;
-  group: "flight" | "battery" | "vibration" | "gps" | "attitude" | "power";
+  group: "flight" | "battery" | "vibration" | "gps" | "attitude" | "power" | "ekf" | "motors";
   unit: string;
   channels: string[];
   kind: "time" | "scatter"; // scatter: channels[0] is x, channels[1] is y, colour by time

@@ -51,7 +51,7 @@ class Rule:
     vehicles: tuple[str, ...] | None = None  # None: any ArduPilot vehicle
     needs_flight: bool = True
     any_length: bool = False  # recorded events count however short the flight was
-    firmware: str = "ArduPilot"
+    firmware: tuple[str, ...] = ("ArduPilot",)  # autopilots whose limits were verified for this rule
     covers: tuple[str, ...] = ()  # channels that must span the flight before the result can be "normal"
 
 
@@ -72,7 +72,10 @@ def insufficient(simple, *missing) -> Result:
 def evaluate(f: Flight) -> list[dict]:
     out = []
     for r in RULES:
-        if r.vehicles and f.vehicle and f.vehicle not in r.vehicles:
+        if f.log.autopilot not in r.firmware:
+            res = Result("unsupported", f"There is no verified limit for this check on {f.log.autopilot} vehicles.",
+                         f"Supported autopilots: {', '.join(r.firmware)}.", None)
+        elif r.vehicles and f.vehicle and f.vehicle not in r.vehicles:
             res = Result("unsupported", f"There is no verified limit for this check on a {f.vehicle.lower()}.",
                          f"Supported vehicles: {', '.join(r.vehicles)}.", None)
         elif r.vehicles and not f.vehicle:
@@ -628,3 +631,6 @@ def log_quality(f: Flight) -> Result:
         return Result("information", "The log is readable, with small losses.", "Minor data loss only.", "high", evidence)
     return Result("normal", "The log file is readable, with no gaps while armed.", "No unreadable bytes, gaps or dropped records."
                   + (" The last record is cut off, which is common when power is removed." if log.truncated else ""), "high")
+
+
+from . import ekf, motors  # noqa: E402, F401  registers their rules

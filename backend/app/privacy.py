@@ -19,6 +19,15 @@ def local_track(track: dict) -> list[list[dict]]:
              for p in s] for s in segs]
 
 
+def local_waypoints(track: dict) -> list[dict]:
+    ref = track["home"] or (track["segments"][0][0] if track["segments"] else None)
+    if ref is None:
+        return []
+    k = 111_319.49 * np.cos(np.radians(ref["lat"]))
+    return [{"seq": w["seq"], "name": w["name"], "east_m": round(float((w["lon"] - ref["lon"]) * k), 1),
+             "north_m": round((w["lat"] - ref["lat"]) * 111_319.49, 1), "alt": w["alt"]} for w in track["waypoints"]]
+
+
 def scrub(text: str) -> str:
     return _COORD.sub("[position]", text)
 
@@ -41,12 +50,14 @@ def scrub_texts(a: dict) -> dict:
     return a | {
         "source": _scrub_all(a["source"]), "events": _scrub_all(a["events"]),
         "findings": [f | {"evidence": [e | {"text": scrub(e["text"])} if e["source"] == "MSG" else e for e in f["evidence"]]}
-                     for f in a["findings"]]}
+                     for f in a["findings"]],
+        "incidents": _scrub_all(a["incidents"])}
 
 
 def anonymise(a: dict) -> dict:
     out = scrub_texts(a)
     out["track"] = {"segments_local": local_track(a["track"]), "outages": a["track"]["outages"],
+                    "waypoints_local": local_waypoints(a["track"]),
                     "note": "Coordinates removed. Positions are metres from the home position or first GPS fix."}
     out["parameters"] = {k: v for k, v in a["parameters"].items() if not _COORD_PARAM.search(k)}
     return out

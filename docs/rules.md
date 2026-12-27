@@ -7,7 +7,7 @@ Each result shows the limits it used and where they come from: ArduPilot documen
 ## VIB-001 Vibration level
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: Multicopter, Helicopter, VTOL, Fixed-wing
 - Needs: VIBE.VibeX, VIBE.VibeY, VIBE.VibeZ
 - Unit: m/s²
@@ -19,7 +19,7 @@ Flags levels reached for two seconds out of four, so a single hard landing does 
 ## VIB-002 Accelerometer clipping
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: Multicopter, Helicopter, VTOL, Fixed-wing
 - Needs: VIBE.Clip
 - Unit: count
@@ -30,7 +30,7 @@ Counts increases only. A counter that starts above zero is not blamed on this fl
 ## BAT-001 Battery voltage against your limits
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: BAT.Volt, BATT_LOW_VOLT, BATT_CRT_VOLT
 - Unit: V
@@ -42,7 +42,7 @@ Uses the limits set on this vehicle, for up to two batteries. It cannot tell whe
 ## BAT-002 Battery capacity used
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: BAT.CurrTot, BATT_CAPACITY
 - Unit: mAh
@@ -53,7 +53,7 @@ Only as good as the current sensor calibration and the BATT_CAPACITY setting.
 ## BAT-003 Battery internal resistance
 
 - Version: 1.0
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: BAT.Volt, BAT.Curr
 - Unit: mΩ
@@ -64,7 +64,7 @@ Includes wiring and connectors. There is no universal limit, so the value is rep
 ## PWR-001 Flight controller supply voltage
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: POWR.Vcc
 - Unit: V
@@ -75,7 +75,7 @@ Checks variation, as the ArduPilot guide does. In logs faster than 4 Hz, single 
 ## PWR-002 How the log ends
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: EV or ARM, altitude
 - Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
@@ -85,7 +85,7 @@ A log that stops while armed is a fact. Why it stopped cannot be known from the 
 ## GPS-001 GPS fix
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: GPS.Status
 - Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
@@ -95,7 +95,7 @@ Keeps "the receiver lost its fix" apart from "no records were logged".
 ## GPS-002 GPS quality
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: GPS.HDop, GPS.NSats
 - Shortest event: 5 s
@@ -106,7 +106,7 @@ Poor geometry does not prove interference or spoofing, and this rule never claim
 ## GPS-003 GPS position jumps
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: GPS.Lat, GPS.Lng, GPS.Spd, EK3_GLITCH_RAD
 - Unit: m
@@ -117,7 +117,7 @@ Compares each step in position with the speed the same receiver reported.
 ## EVT-001 Crash or loss of control
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR, EV
 - Reference: https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/crash_check.cpp
@@ -127,7 +127,7 @@ Reports what the autopilot detected. A crash that it did not detect will not app
 ## EVT-002 Failsafes
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR, MODE.Rsn, MSG
 - Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
@@ -137,7 +137,7 @@ Counts failsafes recorded while armed. Bench tests while disarmed are left out.
 ## EVT-003 Errors recorded by the autopilot
 
 - Version: 1.1
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR
 - Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
@@ -147,7 +147,7 @@ Sensor, estimator and system errors other than failsafes and crashes.
 ## LOG-001 Log quality
 
 - Version: 1.0
-- Firmware: ArduPilot
+- Autopilots: ArduPilot
 - Vehicles: All
 - Needs: file
 - Reference: https://ardupilot.org/copter/docs/common-logs.html

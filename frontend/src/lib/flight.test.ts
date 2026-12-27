@@ -6,7 +6,7 @@ import type { Track } from "./types";
 const p = (t: number) => ({ t, lat: t, lon: t, alt: null, speed: null });
 const track: Track = {
   segments: [[p(0), p(1), p(2), p(3)], [p(8), p(9)]],
-  home: null, takeoff: null, landing: null, outages: [[3.5, 7.5]],
+  home: null, takeoff: null, landing: null, waypoints: [], outages: [[3.5, 7.5]],
 };
 
 test("times carry when rounding", () => {

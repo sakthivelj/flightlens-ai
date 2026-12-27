@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
-from . import __version__
+from . import __version__, ekf, incidents, motors, spectrum
 from .ardupilot import (EVENT_WARNINGS, EVENTS, FAILSAFE_REASONS, FAILSAFES, MODES, REASONS, SEVERE, SUBSYSTEMS,
                         error_text, resolved)
 from .parsers import Log, LogError
@@ -19,6 +19,9 @@ PLANE_CRASH = re.compile(r"^(?:crash|hard landing) detected", re.I)
 BOARD = re.compile(r"^(\S.*?) [0-9A-F]{8} [0-9A-F]{8} [0-9A-F]{8}$")
 ENOUGH = 0.9  # share of the time that must have records before it counts as covered
 MAX_EVENTS = 2000
+RECORD = re.compile(r"\b([A-Z][A-Z0-9]{1,4})(\[\d\])?\.([A-Za-z]\w*)")
+COMMANDS = {16: "Waypoint", 17: "Loiter", 18: "Loiter turns", 19: "Loiter time", 20: "Return to launch", 21: "Land",
+            22: "Takeoff", 31: "Loiter to altitude", 82: "Spline waypoint", 84: "VTOL takeoff", 85: "VTOL land", 201: "Region of interest"}
 MAX_TRACK_POINTS = 5000
 MAX_FLIGHTS = 500  # armed or airborne periods in one log
 
@@ -112,6 +115,8 @@ class Flight:
         self.warnings = self._params_in_force()
         self._gps()
         self._build_channels()
+        for module in (ekf, motors):
+            module.channels(self)
         self.modes = self._modes()
         self.events = self._events()
 
@@ -158,6 +163,9 @@ class Flight:
                         "ArduCopter": "Multicopter"}.get(self.firmware)
         if self.firmware == "ArduPlane" and self.param("Q_ENABLE"):
             self.vehicle = "VTOL"
+        for name, value in self.log.identity.items():
+            if name != "started_at" and value is not None:
+                setattr(self, name, value)
         if self.firmware == "ArduCopter" and any(k.startswith(("H_RSC", "H_SW_TYPE", "H_SWASH")) for k in self.params):
             self.vehicle = "Helicopter"
 
@@ -256,7 +264,7 @@ class Flight:
 
     def track(self) -> dict:
         out = {"segments": [], "home": None, "takeoff": None, "landing": None,
-               "outages": sorted(self.no_fix + self.gps_gaps)}
+               "outages": sorted(self.no_fix + self.gps_gaps), "waypoints": self.waypoints()}
         if self.home:
             out["home"] = {"lat": round(self.home[0], 7), "lon": round(self.home[1], 7)}
         if self.gps is None or not self.fix.any():
@@ -281,6 +289,21 @@ class Flight:
             if not (self.armed_at_end and self.airborne[-1][1] >= self.duration):
                 out["landing"] = self._place(self.airborne[-1][1])
         return out
+
+    def waypoints(self) -> list[dict]:
+        """The last mission upload: items that have a position."""
+        c = self.log.get("CMD", "CNum", "CId", "Lat", "Lng")
+        if not c:
+            return []
+        out = {}
+        for i in range(len(c["t"])):
+            seq, lat, lon = int(c["CNum"][i]), float(c["Lat"][i]), float(c["Lng"][i])
+            if seq == 0 or seq > 1000 or not (abs(lat) + abs(lon) > 1e-6 and abs(lat) <= 90 and abs(lon) <= 180):
+                continue  # item 0 is home
+            alt = float(c["Alt"][i]) if "Alt" in c and np.isfinite(c["Alt"][i]) else None
+            out[seq] = {"seq": seq, "name": COMMANDS.get(int(c["CId"][i]), f"Command {int(c['CId'][i])}"),
+                        "lat": round(lat, 7), "lon": round(lon, 7), "alt": alt}
+        return [out[k] for k in sorted(out)]
 
     def _place(self, when, tolerance=1.0):
         t = self.gps["t"][self.fix]
@@ -482,6 +505,8 @@ class Flight:
                 add(t, "failsafe" if s in FAILSAFES else "error", status, SUBSYSTEMS.get(s, f"Subsystem {s}"),
                     error_text(s, c).capitalize(), "ERR")
                 out[-1]["error"] = (s, c)
+        for e in self.log.events:
+            add(*(e[k] for k in ("t", "kind", "status", "title", "detail", "source")))
         plane = self.firmware == "ArduPlane"
         crashed = self.log.get("STAT", "Crash") if plane else None
         if crashed and (crashed["Crash"] > 0).any():
@@ -506,6 +531,8 @@ class Flight:
     # --- summary metrics ------------------------------------------------------------------
 
     def started_at(self) -> str | None:
+        if self.log.identity.get("started_at"):
+            return self.log.identity["started_at"]
         g = self.gps
         if g is None or not self.fix.any():
             return None
@@ -731,7 +758,7 @@ class Flight:
         chart("gps_sats", "Satellites", "gps", "", ["gps_sats"], [(12, "Low", "warning")])
         chart("gps_hdop", "GPS dilution of precision", "gps", "", ["gps_hdop", "gps_vdop"], [(2.0, "HDOP: possibly poor position", "warning")])
         chart("gps_accuracy", "GPS accuracy reported by the receiver", "gps", "m", ["gps_hacc", "gps_vacc"])
-        return out
+        return out + ekf.charts(self) + motors.charts(self)
 
     def _scatter(self):
         """Throttle paired with each voltage sample. Both share one time base so points line up."""
@@ -761,6 +788,17 @@ LIMITATIONS = [
     "Causes suggested by a finding are possibilities to inspect, not conclusions.",
     "EKF, motor, ESC, PID and frequency analysis are not part of this version.",
 ]
+
+
+def relabel(x, origin: dict[str, str], key=None):
+    """Show the record names of the uploaded format instead of the internal ones."""
+    if isinstance(x, dict):
+        return {k: v if k in ("parameters", "message_counts") else relabel(v, origin, k) for k, v in x.items()}
+    if isinstance(x, list):
+        return [relabel(v, origin, key) for v in x]
+    if isinstance(x, str) and key in ("source", "technical", "note", "missing", "simple", "detail", "text", "output"):
+        return RECORD.sub(lambda m: origin.get(m[1] + "." + m[3], origin.get(m[1], m[1]) + "." + m[3]) + (m[2] or ""), x)
+    return x
 
 
 def analyse(log: Log) -> tuple[dict, dict]:
@@ -796,6 +834,10 @@ def analyse(log: Log) -> tuple[dict, dict]:
         "track": f.track(),
         "battery": f.battery_metrics(),
         "vibration": f.vibration_metrics(),
+        "ekf": ekf.metrics(f),
+        "motors": motors.summary(f),
+        "spectrum": spectrum.analyse(f),
+        "incidents": incidents.investigate(f, findings, events),
         "charts": charts,
         "channels": {n: {"label": c["label"], "unit": c["unit"], "source": c["source"], "count": len(c["t"]),
                          "rate_hz": round((len(c["t"]) - 1) / np.ptp(c["t"]), 2) if len(c["t"]) > 1 and np.ptp(c["t"]) else 0.0}
@@ -803,6 +845,8 @@ def analyse(log: Log) -> tuple[dict, dict]:
         "parameters": dict(sorted(f.params.items())),
         "limitations": LIMITATIONS,
     }
+    if log.origin:
+        result = relabel(result, log.origin)
     return result, {n: (c["t"], c["v"]) for n, c in f.channels.items()}
 
 
