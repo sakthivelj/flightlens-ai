@@ -28,7 +28,7 @@ export default function OverviewPage() {
 
       {source.warnings.length > 0 && (
         <Alert status="warning">
-          <p className="font-bold">Problems reading this log</p>
+          <p className="font-bold">Notes about this log</p>
           <ul className="list-disc pl-5">{source.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
         </Alert>
       )}

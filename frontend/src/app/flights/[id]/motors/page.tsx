@@ -21,12 +21,13 @@ const COLUMNS: [keyof Motor, string, string][] = [
 
 export default function MotorsPage() {
   const { analysis: { motors: { note, layout, motors, metrics }, findings, charts }, old } = useAnalysis();
+  const shown = COLUMNS.filter(([key]) => motors.some((m) => m[key] !== null));
   if (old) return <Alert status="insufficient_data">{OLD_ANALYSIS}</Alert>;
   return (
     <>
       <Section title="Motors">
         {note && <p className="max-w-prose">{note}</p>}
-        {motors.length === 0 ? <Alert status="insufficient_data">There are no motor outputs to show for this log.</Alert> : (
+        {motors.length === 0 ? <Alert status="insufficient_data">No output can be tied to a motor in this log.</Alert> : (
           <div className="grid items-start gap-4 lg:grid-cols-[auto_1fr]">
             {layout && <Layout name={layout.name} source={layout.source} motors={motors} />}
             <div className="min-w-0 overflow-x-auto rounded-sm border bg-card" tabIndex={0} role="region" aria-label="Motor table">
@@ -34,18 +35,21 @@ export default function MotorsPage() {
                 <thead>
                   <tr className="border-b align-bottom">
                     <th scope="col" className="px-3 py-2 text-left">Motor</th>
-                    {COLUMNS.map(([key, label, unit]) => <th key={key} scope="col" className="px-3 py-2">{label}<span className="block font-normal text-muted-foreground">{unit}</span></th>)}
+                    {shown.map(([key, label, unit]) => <th key={key} scope="col" className="px-3 py-2">{label}<span className="block font-normal text-muted-foreground">{unit}</span></th>)}
                   </tr>
                 </thead>
                 <tbody>
                   {motors.map((m) => (
                     <tr key={m.number} className="border-b last:border-0">
                       <th scope="row" className="px-3 py-1.5 text-left whitespace-nowrap">{m.number}<span className="block text-xs font-normal text-muted-foreground">{m.output}{m.spin && `, ${SPIN[m.spin]}`}</span></th>
-                      {COLUMNS.map(([key]) => <td key={key} className="px-3 py-1.5">{m[key] === null ? <span className="text-unknown italic">Not recorded</span> : fmtValue(m[key])}</td>)}
+                      {shown.map(([key]) => <td key={key} className="px-3 py-1.5">{m[key] === null ? <span className="text-unknown italic">Not recorded</span> : fmtValue(m[key])}</td>)}
                     </tr>
                   ))}
                 </tbody>
               </table>
+              {shown.length < COLUMNS.length && (
+                <p className="border-t px-3 py-2 text-muted-foreground">Not recorded: {COLUMNS.filter((c) => !shown.includes(c)).map(([, label]) => label.toLowerCase().replace("esc", "ESC")).join("; ")}.</p>
+              )}
             </div>
           </div>
         )}

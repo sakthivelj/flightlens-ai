@@ -27,7 +27,7 @@ WIDTH = A4[0] - 36 * mm - 12  # page margins and frame padding
 BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=9, leading=12.5, textColor=NAVY)
 SMALL = ParagraphStyle("small", BODY, fontSize=7.5, leading=10, textColor=GREY)
 H1 = ParagraphStyle("h1", BODY, fontName="Helvetica-Bold", fontSize=18, leading=22)
-H2 = ParagraphStyle("h2", BODY, fontName="Helvetica-Bold", fontSize=12, leading=15, spaceBefore=12, spaceAfter=5, textColor=CYAN)
+H2 = ParagraphStyle("h2", BODY, fontName="Helvetica-Bold", fontSize=12, leading=15, spaceBefore=12, spaceAfter=5, textColor=CYAN, keepWithNext=1)
 H3 = ParagraphStyle("h3", BODY, fontName="Helvetica-Bold", fontSize=9.5, leading=13)
 CHARTS = ["altitude", "speed", "battery_voltage", "battery_current", "vibration", "clipping", "gps_sats", "gps_hdop",
           "board_voltage", "throttle", "px4_vibration", "px4_battery", "ekf_ratios", "motor_outputs"]

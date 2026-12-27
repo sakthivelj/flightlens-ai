@@ -8,6 +8,10 @@ All results come from fixed, documented calculations on the recorded data. No AI
 
 ![Overview of a crash log: findings with their evidence](docs/overview.png)
 
+![3D replay of the same flight](docs/replay.png)
+
+![Incident investigation with the events before it](docs/incident.png)
+
 ![Graphs of the same flight](docs/charts.png)
 
 The screenshots show `mechanical_fail.log`, a public example log from the ArduPilot project.
