@@ -6,7 +6,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "FlightLens AI",
-  description: "Upload an ArduPilot flight log and see what was recorded, what looks wrong, and the evidence for it.",
+  description: "Upload an ArduPilot or PX4 flight log and see what was recorded, what looks wrong, and the evidence for it.",
 };
 
 const navLink = "inline-flex h-9 items-center gap-2 rounded-sm px-2 hover:bg-raised sm:px-3";

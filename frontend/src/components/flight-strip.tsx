@@ -1,17 +1,15 @@
 "use client";
 
+import { TimeSlider } from "@/components/time-slider";
 import { fmtT, isMarker, modeAt, modeSlots } from "@/lib/flight";
-import { slotVar, useAnalysis, useTime } from "@/lib/store";
+import { slotVar, useAnalysis, useSlowCursor, useTime } from "@/lib/store";
 
 /** The whole flight as one bar of modes, with the shared time cursor as a slider on top. */
 export function FlightStrip() {
   const { modes, events, duration_s, track } = useAnalysis().analysis;
-  const cursor = useTime((s) => s.cursor);
   const range = useTime((s) => s.range);
-  const jump = useTime((s) => s.jump);
   const slots = modeSlots(modes);
   const pct = (t: number) => `${(100 * t) / (duration_s || 1)}%`;
-  const mode = cursor === null ? null : modeAt(modes, cursor) ?? "Mode not logged";
 
   return (
     <div className="grid items-center gap-x-4 gap-y-1 px-4 py-2 sm:grid-cols-[1fr_auto]">
@@ -39,16 +37,21 @@ export function FlightStrip() {
         {range && (
           <span aria-hidden className="absolute inset-y-0 border-2 border-primary" style={{ left: pct(range[0]), width: pct(range[1] - range[0]) }} />
         )}
-        <input
-          type="range" className="playhead absolute inset-0 size-full" aria-label="Time cursor"
-          min={0} max={duration_s} step="any" value={cursor ?? 0}
-          aria-valuetext={cursor === null ? "Not set" : `${fmtT(cursor)}, ${mode}`}
-          onChange={(e) => jump(e.target.valueAsNumber)}
-        />
+        <TimeSlider label="Time cursor" className="playhead absolute inset-0 size-full" />
       </div>
-      <p className="text-xs whitespace-nowrap tabular-nums sm:w-48">
-        {cursor === null ? <span className="text-muted-foreground">Drag the bar to pick a time.{track.outages.length > 0 && <br />}{track.outages.length > 0 && "White: no GPS position."}</span> : <><b className="text-sm">{fmtT(cursor)}</b> {mode}</>}
-      </p>
+      <Readout />
     </div>
+  );
+}
+
+function Readout() {
+  const { modes, track } = useAnalysis().analysis;
+  const cursor = useSlowCursor();
+  return (
+    <p className="text-xs whitespace-nowrap tabular-nums sm:w-48">
+      {cursor === null
+        ? <span className="text-muted-foreground">Drag the bar to pick a time.{track.outages.length > 0 && <><br />Thick bar: no GPS position.</>}</span>
+        : <><b className="text-sm">{fmtT(cursor)}</b> {modeAt(modes, cursor) ?? "Mode not logged"}</>}
+    </p>
   );
 }

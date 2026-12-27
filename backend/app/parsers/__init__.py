@@ -11,22 +11,24 @@ __all__ = ["Log", "LogError", "detect", "parse"]
 
 def detect(head: bytes) -> str:
     """Identify a log from its first bytes. File extensions are not trusted."""
+    from .tlog import looks_like_tlog
+
     if head[:2] == b"\xa3\x95":
         return "dataflash_binary"
-    if head[:4] == b"ULog":
-        raise LogError("This is a PX4 ULog file. PX4 support is planned but not available yet.")
+    if head[:7] == b"ULog\x01\x12\x35":
+        return "ulog"
     if b"FMT, 128, 89, FMT" in head:
         return "dataflash_text"
-    if head[8:9] in (b"\xfe", b"\xfd"):
-        raise LogError("This looks like a MAVLink .tlog telemetry file. Tlog support is planned but not "
-                       "available yet. Upload the .BIN log from the flight controller's SD card instead.")
-    raise LogError("This file is not an ArduPilot DataFlash log. Upload a .BIN file from the flight "
-                   "controller, or a .log text file converted from one.")
+    if looks_like_tlog(head):
+        return "tlog"
+    raise LogError("This file is not an ArduPilot, PX4 or MAVLink flight log. Upload an ArduPilot .BIN or .log file, "
+                   "a PX4 .ulg file, or a MAVLink .tlog file.")
 
 
 def parse(path: str | Path) -> Log:
-    from . import dataflash
+    from . import dataflash, tlog, ulog
 
     with open(path, "rb") as f:
         kind = detect(f.read(65536))
-    return dataflash.parse_binary(path) if kind == "dataflash_binary" else dataflash.parse_text(path)
+    return {"dataflash_binary": dataflash.parse_binary, "dataflash_text": dataflash.parse_text,
+            "ulog": ulog.parse, "tlog": tlog.parse}[kind](path)

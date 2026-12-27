@@ -2,14 +2,14 @@
 
 import { useState } from "react";
 import { ChartPanel } from "@/components/charts";
-import { FlightMap } from "@/components/flight-map";
+import { BasemapSwitch, FlightMap, ModeLegend } from "@/components/flight-map";
 import { Alert, Section } from "@/components/status";
 import { TimeButton } from "@/components/time-button";
-import { fmtT, inOutage, modeSlots, positionAt } from "@/lib/flight";
-import { slotVar, useAnalysis, useTime } from "@/lib/store";
+import { fmtT, inOutage, positionAt } from "@/lib/flight";
+import { useAnalysis, useSlowCursor } from "@/lib/store";
 
 export default function MapPage() {
-  const { track, modes, charts } = useAnalysis().analysis;
+  const { track, charts } = useAnalysis().analysis;
   const [basemap, setBasemap] = useState(false);
   const companion = charts.find((c) => c.group === "flight" && c.kind === "time");
   if (!track.segments.some((s) => s.length))
@@ -18,22 +18,9 @@ export default function MapPage() {
   return (
     <>
       <div className="grid gap-3">
-        <label className="flex max-w-prose items-start gap-2">
-          <input type="checkbox" checked={basemap} onChange={(e) => setBasemap(e.target.checked)} className="mt-1 size-4 shrink-0 accent-primary" />
-          <span>
-            <b>Show background map.</b> Turning this on loads map tiles from OpenFreeMap, which tells that service
-            the approximate area of this flight and your IP address. It is off each time you open this page.
-          </span>
-        </label>
+        <BasemapSwitch checked={basemap} onChange={setBasemap} />
         <FlightMap basemap={basemap} />
-        <ul className="flex flex-wrap gap-x-5 gap-y-1">
-          {[...modeSlots(modes)].map(([name, slot]) => (
-            <li key={name} className="flex items-center gap-2">
-              <span aria-hidden className="h-1 w-5" style={{ background: `var(--${slotVar(slot)})` }} />{name}
-            </li>
-          ))}
-          <li className="flex items-center gap-2"><span aria-hidden className="h-1 w-5 bg-unknown" />Mode not logged</li>
-        </ul>
+        <ModeLegend />
         <PositionReadout />
       </div>
 
@@ -57,7 +44,7 @@ export default function MapPage() {
 
 function PositionReadout() {
   const { track } = useAnalysis().analysis;
-  const t = useTime((s) => s.cursor);
+  const t = useSlowCursor();
   if (t === null) return <p className="text-muted-foreground">Pick a time on the bar above, or point at the path, to see the position.</p>;
   const p = positionAt(track, t);
   return (

@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .analysis import ENOUGH, VIBE_VEHICLES, Flight, between, clock, covered, distance_m, inside, spans
+from .incidents import IDLE
 from .ardupilot import FAILSAFE_REASONS, FAILSAFES, SEVERE, SUBSYSTEMS, error_text
 
 WIKI = "https://ardupilot.org/copter/docs/"
@@ -72,6 +73,8 @@ def insufficient(simple, *missing) -> Result:
 def evaluate(f: Flight) -> list[dict]:
     out = []
     for r in RULES:
+        if r.id.startswith("PX4-") and f.log.autopilot != "PX4":
+            continue
         if f.log.autopilot not in r.firmware:
             res = Result("unsupported", f"There is no verified limit for this check on {f.log.autopilot} vehicles.",
                          f"Supported autopilots: {', '.join(r.firmware)}.", None)
@@ -358,7 +361,8 @@ def capacity(f: Flight) -> Result:
     return Result("normal", "The battery kept more charge than your reserve limit.", f"{left:.0f} mAh left.", "medium", evidence, limits)
 
 
-@rule("BAT-003", "Battery internal resistance", "battery", ("BAT.Volt", "BAT.Curr"), "mΩ", 0.0, BATT_DOC, "battery_voltage")
+@rule("BAT-003", "Battery internal resistance", "battery", ("BAT.Volt", "BAT.Curr"), "mΩ", 0.0, BATT_DOC, "battery_voltage",
+      firmware=("ArduPilot", "PX4"))
 def resistance(f: Flight) -> Result:
     """Includes wiring and connectors. There is no universal limit, so the value is reported, not judged."""
     if "batt_curr" not in f.channels:
@@ -414,12 +418,16 @@ def board_voltage(f: Flight) -> Result:
                       "Check whether servos or other devices share the flight controller's supply. Give them their own regulator."])
 
 
-@rule("PWR-002", "How the log ends", "power", ("EV or ARM", "altitude"), "", 0.0, LOG_DOC, "altitude", version="1.1", any_length=True)
+@rule("PWR-002", "How the log ends", "power", ("EV or ARM", "altitude"), "", 0.0, LOG_DOC, "altitude", version="1.1", any_length=True,
+      firmware=("ArduPilot", "PX4"))
 def log_end(f: Flight) -> Result:
     """A log that stops while armed is a fact. Why it stopped cannot be known from the log alone."""
     if not f.armed_at_end:
         return Result("normal", "The log continues until the vehicle was disarmed.",
                       f"Last disarm at {clock(f.armed[-1][1])}, log ends at {clock(f.duration)}.")
+    if f.log.lossy:
+        return insufficient("The telemetry stops while the vehicle was still armed. That only shows that the radio link or the "
+                            "recording ended.", "the end of the flight")
     c = f.channels.get("alt")
     evidence = [("Last record in the log, still armed", f.duration, "EV / ARM")]
     height = None
@@ -429,7 +437,11 @@ def log_end(f: Flight) -> Result:
     if f.log.truncated:
         evidence.append(("The last record is cut off", f.duration, "file"))
     landed = f.airborne is not None and (not f.airborne or f.airborne[-1][1] < f.duration - 1)
-    flying = height is not None and height > 2 and not landed
+    throttle = f.value("throttle", [(max(0.0, f.duration - 1), f.duration)])[1]
+    idle = len(throttle) > 0 and throttle.max() <= 1 and f.vehicle in ("Multicopter", "Helicopter")
+    if idle:  # GPS height drifts by metres, so it cannot show on its own that the vehicle was still flying
+        evidence.append((IDLE, f.duration, f.channels["throttle"]["source"]))
+    flying = height is not None and height > 2 and not landed and not idle
     return Result(
         "critical" if flying else "warning",
         "The log stops in mid-air. A loss of power to the flight controller is one possible reason." if flying
@@ -445,7 +457,8 @@ def log_end(f: Flight) -> Result:
 # --- GPS ------------------------------------------------------------------------------------
 
 
-@rule("GPS-001", "GPS fix", "gps", ("GPS.Status",), "", 0.0, LOG_DOC, "gps_sats", version="1.1")
+@rule("GPS-001", "GPS fix", "gps", ("GPS.Status",), "", 0.0, LOG_DOC, "gps_sats", version="1.1",
+      firmware=("ArduPilot", "PX4"))
 def gps_fix(f: Flight) -> Result:
     """Keeps "the receiver lost its fix" apart from "no records were logged"."""
     if f.gps is None:
@@ -544,6 +557,8 @@ def crash(f: Flight) -> Result:
     if not _records_events(f):
         return insufficient("This log has no event records.", "ERR, EV or MODE")
     hits = _errors(f, lambda s: s in (12, 25)) + f.while_armed("crash")
+    if not hits and f.log.lossy:
+        return insufficient("No crash message was found, but a telemetry log can miss one.", "the flight controller's own log")
     if not hits and f.firmware == "ArduPlane":
         return insufficient("ArduPlane looks for crashes only in Auto mode and only if CRASH_DETECT is on, so this log cannot rule one out. "
                             "No crash message was found.", "a crash check that covers the whole flight")
@@ -565,11 +580,13 @@ def failsafes(f: Flight) -> Result:
         return insufficient("This log has no event records.", "ERR, EV or MODE")
     hits = _errors(f, lambda s: s in FAILSAFES)
     modes = [m for m in f.modes if m["code"] in FAILSAFE_REASONS and inside(np.array([m["t0"]]), f.armed or f.window)[0]]
-    texts = [] if hits or modes else f.while_armed("failsafe", "MSG")
+    texts = [] if hits or modes else f.while_armed("failsafe")
     if texts:
         return Result("warning", "The autopilot reported a failsafe.", f"{len(texts)} failsafe messages.", "high",
-                      [(e["title"], e["t"], "MSG") for e in texts[:12]],
+                      [(e["title"], e["t"], e["source"]) for e in texts[:12]],
                       inspection=["Find out why the failsafe triggered before the next flight."])
+    if not hits and not modes and f.log.lossy:
+        return insufficient("No failsafe was seen, but a telemetry log can miss one.", "the flight controller's own log")
     if not hits and not modes and f.firmware in ("ArduPlane", "Rover") and all(m["code"] is None for m in f.modes):
         return insufficient(f"This {f.firmware} version does not record failsafes in a form that can be read reliably. "
                             "No failsafe message was found.", "the reason for each mode change")
@@ -593,6 +610,8 @@ def errors(f: Flight) -> Result:
     """Sensor, estimator and system errors other than failsafes and crashes."""
     if not _records_events(f):
         return insufficient("This log has no event records.", "ERR, EV or MODE")
+    if f.log.lossy:
+        return insufficient("Telemetry logs do not contain the autopilot's error records.", "ERR")
     if f.firmware == "ArduPlane" and not f.log.get("ERR"):
         return insufficient("ArduPlane records only some errors, and this log has no error records at all, so nothing can be concluded.", "ERR")
     hits = _errors(f, lambda s: s not in FAILSAFES and s not in (10, 12, 13, 14, 25))
@@ -607,7 +626,8 @@ def errors(f: Flight) -> Result:
                   inspection=[f"Check the {n.lower()} and what happened just before the error." for n in names[:4]])
 
 
-@rule("LOG-001", "Log quality", "log", ("file",), "", 0.0, WIKI + "common-logs.html", None, needs_flight=False)
+@rule("LOG-001", "Log quality", "log", ("file",), "", 0.0, WIKI + "common-logs.html", None, needs_flight=False,
+      firmware=("ArduPilot", "PX4", "other"))
 def log_quality(f: Flight) -> Result:
     """Damaged parts are skipped, so results cover only the readable part."""
     log, evidence = f.log, []
@@ -623,14 +643,23 @@ def log_quality(f: Flight) -> Result:
     drops = log.get("DSF", "Dp")
     if drops is not None and drops["Dp"].max() > 0:
         evidence.append((f"The autopilot dropped {int(drops['Dp'].max()):,} records because the card was too slow", None, "DSF.Dp"))
+    if log.lossy and (evidence or log.bad_bytes):
+        return Result("information", "Parts of the telemetry are missing. Results cover only what the ground station received.",
+                      "Gaps in telemetry usually mean a weak radio link. They are not a fault of the vehicle.", "high", evidence,
+                      [("Gap longer than", 2, "s", OURS, None)], armed_gaps,
+                      ["Use the log from the flight controller for a full check."])
     if log.bad_bytes or log.dropped_rows or armed_gaps:
         return Result("warning", "Parts of this log are damaged or missing. Results cover only what could be read.",
                       f"{len(evidence)} data quality problems found.", "high", evidence, [("Gap longer than", 2, "s", OURS, None)],
                       armed_gaps, ["Download the log again. If the problem remains, check or replace the memory card."])
     if evidence:
         return Result("information", "The log is readable, with small losses.", "Minor data loss only.", "high", evidence)
-    return Result("normal", "The log file is readable, with no gaps while armed.", "No unreadable bytes, gaps or dropped records."
+    return Result("normal", "The telemetry has no gaps longer than 2 s while armed." if log.lossy
+                  else "The log file is readable, with no gaps while armed.", "No unreadable bytes, gaps or dropped records."
                   + (" The last record is cut off, which is common when power is removed." if log.truncated else ""), "high")
 
 
-from . import ekf, motors  # noqa: E402, F401  registers their rules
+from . import ekf, px4  # noqa: E402
+
+ekf.register()  # the rules of ekf.py and motors.py
+px4.register()

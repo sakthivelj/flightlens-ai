@@ -1,6 +1,6 @@
 # FlightLens AI
 
-Upload an ArduPilot flight log and get a technical diagnosis of the flight: what happened, what the evidence is, and what to inspect.
+Upload an ArduPilot, PX4 or MAVLink flight log and get a technical diagnosis of the flight: what happened, what the evidence is, and what to inspect.
 
 All results come from fixed, documented calculations on the recorded data. No AI service is used, and nothing is sent to one.
 
@@ -12,12 +12,17 @@ All results come from fixed, documented calculations on the recorded data. No AI
 
 The screenshots show `mechanical_fail.log`, a public example log from the ArduPilot project.
 
-## What works today (Phase 1)
+## What works today (Phases 1 and 2)
 
 - ArduPilot DataFlash logs: `.BIN`, and `.log` text files. Checked with logs from firmware 3.0 to 4.6, and simulator logs from 4.8.
+- PX4 ULog files (`.ulg`), checked with logs from PX4 1.9 to 1.15.
+- MAVLink telemetry (`.tlog`) from a ground station. It is a lossy copy of the flight, so checks that need the full log say that they cannot decide.
 - Copter, Plane, VTOL and Helicopter. Rover and Sub logs open too, but rules without a verified limit for them say so.
 - Flight overview, with a score that shows every deduction, and data coverage shown separately.
-- 14 diagnostic rules for battery, power supply, vibration, clipping, GPS, failsafes, recorded errors, crash detection and log quality.
+- Incident investigation: crash, loss of control, failsafes, GPS loss, altitude loss and more. Each shows the recorded evidence, what happened in the 30 s before, possible factors, other explanations and what to inspect. It never states a root cause.
+- 3D replay with artificial horizon, compass and map, forward and reverse, from 0.25x to 10x. The vehicle stands still where no position was recorded.
+- EKF analysis, motor and ESC analysis, and frequency analysis (FFT, power spectral density, spectrogram).
+- 30 diagnostic rules for battery, power supply, vibration, GPS, EKF, motors, failsafes, recorded errors and log quality. Six of them are only for PX4. A rule without a verified limit for your autopilot or vehicle says so.
 - Interactive graphs, GPS flight path, event timeline and parameter list, joined by one shared time cursor.
 - Export to PDF, JSON and CSV. Coordinates are left out unless you ask for them.
 
@@ -29,7 +34,7 @@ Three rules shape the results:
 
 ## Not built yet
 
-PX4 ULog, MAVLink `.tlog`, CSV import, 3D replay, EKF, motor, PID and FFT analysis, full incident investigation, flight comparison, the AI assistant, accounts, cloud storage, subscriptions and payments. These are phases 2 to 4.
+CSV import, PID analysis, flight comparison, the AI assistant, accounts, cloud storage, subscriptions and payments (phase 3). Fleet management, a developer API, an offline desktop app and underwater vehicle analysis (phase 4).
 
 **There are no user accounts yet.** Each flight has a long random address, and anyone who has the address can open it. The list of flights is kept in your browser only.
 
@@ -79,6 +84,8 @@ pnpm test
 
 - `test_analysis.py` writes small logs with one known fault each (voltage sag, GPS outage, vibration, failsafe, corrupted and truncated files) and checks that the right rule reports it.
 - `test_real_logs.py` checks logs of real flights. Every attitude, battery, GPS and vibration value must equal what `pymavlink`, the reader behind MAVExplorer, returns. It also checks a known crash and a known in-flight brown-out.
+- `test_formats.py` compares decoded PX4 and telemetry values with `pyulog` and `pymavlink`, and feeds the parsers damaged and hostile files.
+- `test_ekf_motors.py`, `test_spectrum.py` and `test_incidents.py` check each analysis with known faults, missing data and real logs.
 - `test_api.py` covers upload, limits, export, expiry and deletion.
 
 Values have not been compared with Mission Planner yet.
@@ -90,6 +97,11 @@ backend/app/
   parsers/        one module per log format, all returning the same Log object
   analysis.py     what was recorded: arming, GPS, channels, events, metrics
   rules.py        the rule engine; each rule has an id, version, inputs, limits and sources
+  ekf.py          estimator checks
+  motors.py       motor and ESC checks, and motor layouts
+  spectrum.py     frequency analysis
+  incidents.py    incident investigation
+  px4.py          PX4 names and the rules that apply only to PX4
   ardupilot.py    event, error and mode names from the ArduPilot source
   worker.py       analyses one log in its own process
   store.py        SQLite records and result files, including the database schema

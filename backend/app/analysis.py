@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
-from . import __version__, ekf, incidents, motors, spectrum
+from . import __version__, ekf, incidents, motors, px4, spectrum
 from .ardupilot import (EVENT_WARNINGS, EVENTS, FAILSAFE_REASONS, FAILSAFES, MODES, REASONS, SEVERE, SUBSYSTEMS,
                         error_text, resolved)
 from .parsers import Log, LogError
@@ -115,7 +115,7 @@ class Flight:
         self.warnings = self._params_in_force()
         self._gps()
         self._build_channels()
-        for module in (ekf, motors):
+        for module in (ekf, motors, px4):
             module.channels(self)
         self.modes = self._modes()
         self.events = self._events()
@@ -195,7 +195,7 @@ class Flight:
             self.airborne = self._ranges(transitions(air["t"], air["isFlying"] > 0))
         else:
             self.airborne = None
-        if self.airborne and self.armed:  # a vehicle is not flying once it is disarmed
+        if self.airborne and self.armed is not None:  # a vehicle is not flying once it is disarmed
             self.airborne = overlap(self.airborne, self.armed)
         if max(len(self.armed or []), len(self.airborne or [])) > MAX_FLIGHTS:
             raise LogError("This log arms or takes off more often than any real flight, so it was not analysed. It may be damaged.")
@@ -712,7 +712,7 @@ class Flight:
         item("voltage", "Battery voltage", [], self.battery_note, ch("batt_volt"))
         item("current", "Battery current", [], "No current sensor data.", ch("batt_curr"))
         item("board", "Board voltage", [], "The board did not log its supply voltage.", ch("board_volt"))
-        item("vibration", "Vibration", ["VIBE"], "No VIBE records.")
+        item("vibration", "Vibration", ["VIBE", "PX4V"], "No VIBE records.")
         item("imu", "Accelerometer and gyro", ["IMU"], "No IMU records.")
         item("motors", "Motor outputs", ["RCOU", "MOT"], "No RCOU records.")
         item("ekf", "Position estimator (EKF)", ["XKF1", "NKF1", "EKF1"], "No EKF records.")
@@ -758,7 +758,7 @@ class Flight:
         chart("gps_sats", "Satellites", "gps", "", ["gps_sats"], [(12, "Low", "warning")])
         chart("gps_hdop", "GPS dilution of precision", "gps", "", ["gps_hdop", "gps_vdop"], [(2.0, "HDOP: possibly poor position", "warning")])
         chart("gps_accuracy", "GPS accuracy reported by the receiver", "gps", "m", ["gps_hacc", "gps_vacc"])
-        return out + ekf.charts(self) + motors.charts(self)
+        return out + ekf.charts(self) + motors.charts(self) + px4.charts(self)
 
     def _scatter(self):
         """Throttle paired with each voltage sample. Both share one time base so points line up."""
@@ -786,7 +786,7 @@ LIMITATIONS = [
     "This is a diagnostic aid, not an airworthiness or safety certification.",
     "Only recorded data is analysed. Damage, wear and faults that no sensor logged cannot be seen here.",
     "Causes suggested by a finding are possibilities to inspect, not conclusions.",
-    "EKF, motor, ESC, PID and frequency analysis are not part of this version.",
+    "PID tuning analysis is not part of this version.",
 ]
 
 
@@ -850,4 +850,5 @@ def analyse(log: Log) -> tuple[dict, dict]:
     return result, {n: (c["t"], c["v"]) for n, c in f.channels.items()}
 
 
-DETECTED = {"VIB-001", "BAT-001", "GPS-002", "GPS-003", "PWR-002"}  # measured by a rule, not logged as an event
+DETECTED = {"VIB-001", "BAT-001", "GPS-002", "GPS-003", "PWR-002", "EKF-001", "EKF-004", "EKF-005", "MOT-001", "MOT-005",
+            "PX4-VIB-001", "PX4-BAT-001"}  # measured by a rule, not logged as an event

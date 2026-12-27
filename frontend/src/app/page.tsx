@@ -6,15 +6,17 @@ const READS = [
   ["Battery and power", "Voltage against your own limits, current, capacity used, internal resistance and the flight controller's supply."],
   ["Vibration", "Vibration levels and accelerometer clipping against ArduPilot's published limits."],
   ["GPS", "Satellites, accuracy and outages. The path is broken where the fix was lost, not filled in."],
+  ["Motors, EKF and frequency", "Motor outputs and saturation, the health of the position estimator, and the vibration spectrum when the log has the data."],
+  ["Incidents", "What happened before a crash, failsafe or loss of altitude, with possible factors and what else could explain it."],
   ["Events", "Modes, arming, errors, failsafes and messages in order, with recorded and inferred events kept apart."],
 ];
 
 const SUPPORT = [
   [true, "ArduPilot DataFlash, binary (.bin)"],
   [true, "ArduPilot DataFlash, text (.log)"],
-  [false, "PX4 ULog (.ulg)"],
-  [false, "Telemetry logs (.tlog)"],
-  [false, "3D flight replay"],
+  [true, "PX4 ULog (.ulg)"],
+  [true, "MAVLink telemetry (.tlog)"],
+  [true, "3D flight replay"],
   [false, "AI assistant"],
   [false, "User accounts"],
 ] as const;
@@ -34,7 +36,7 @@ export default function HomePage() {
         <div className="grid gap-6">
           <h1 className="max-w-[18ch] text-4xl sm:text-5xl">Find out what your flight log recorded</h1>
           <p className="max-w-[60ch] text-lg">
-            Upload an ArduPilot log. FlightLens checks battery, vibration, GPS and failsafes, and shows the time,
+            Upload an ArduPilot or PX4 log. FlightLens checks battery, vibration, GPS, motors and failsafes, and shows the time,
             the data and the limit behind every finding. When the log lacks the data for a check, it says so.
           </p>
           <div className="flex flex-wrap gap-3">

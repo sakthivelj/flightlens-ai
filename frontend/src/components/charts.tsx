@@ -10,7 +10,7 @@ import { STATUS } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { getSeries } from "@/lib/api";
 import { clampRange, fmtT, fmtValue, isMarker, modeAt, modeSlots, valueAt, type Range } from "@/lib/flight";
-import { cssColor, slotVar, useAnalysis, useDark, useTime } from "@/lib/store";
+import { cssColor, slotVar, useAnalysis, useDark, useSlowCursor, useTime } from "@/lib/store";
 import type { Analysis, ChartSpec, SeriesResponse } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -19,8 +19,8 @@ echarts.use([
 ]);
 
 // Fixed plot margins, so pixels convert to time without asking the chart.
-const LEFT = 60;
-const RIGHT = 14;
+export const LEFT = 60;
+export const RIGHT = 14;
 const TOP = 8;
 const HEIGHT = 256; // h-64
 const BOTTOM = 28;
@@ -38,10 +38,11 @@ export function Charts({ specs }: { specs: ChartSpec[] }) {
 
 function RangeToolbar() {
   const { duration_s } = useAnalysis().analysis;
-  const { range, cursor, setRange } = useTime();
+  const { range, setRange } = useTime();
   const [a, b] = range ?? [0, duration_s];
   const width = b - a;
   const zoom = (factor: number) => {
+    const { cursor } = useTime.getState();
     const centre = cursor !== null && cursor >= a && cursor <= b ? cursor : (a + b) / 2;
     setRange(clampRange([centre - (width * factor) / 2, centre + (width * factor) / 2], duration_s));
   };
@@ -65,9 +66,11 @@ function RangeToolbar() {
   );
 }
 
-export function ChartPanel({ spec }: { spec: ChartSpec }) {
+/** `window` fixes the time range, for a chart that belongs to one incident. */
+export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: Range }) {
   const { id, analysis } = useAnalysis();
-  const range = useTime((s) => s.range);
+  const shared = useTime((s) => s.range);
+  const range = fixed ?? shared;
   const dark = useDark();
   const plot = useRef<HTMLDivElement>(null);
   const chart = useRef<echarts.ECharts | null>(null);
@@ -91,13 +94,13 @@ export function ChartPanel({ spec }: { spec: ChartSpec }) {
     const see = new IntersectionObserver(([e]) => e.isIntersecting && setSeen(true), { rootMargin: "300px" });
     see.observe(el);
     // Charts render after the analysis has loaded, too late for the browser's own jump to #id.
-    if (location.hash === `#${spec.id}`) el.closest("figure")!.scrollIntoView();
+    if (!fixed && location.hash === `#${spec.id}`) el.closest("figure")!.scrollIntoView();
     return () => {
       resize.disconnect();
       see.disconnect();
       instance.dispose();
     };
-  }, [spec.id]);
+  }, [spec.id, fixed]);
 
   useEffect(() => {
     if (!seen || !nameKey) return;
@@ -128,7 +131,7 @@ export function ChartPanel({ spec }: { spec: ChartSpec }) {
   const csv = `/api/flights/${id}/export.csv?names=${encodeURIComponent(nameKey)}`;
 
   return (
-    <figure id={spec.id} className="min-w-0 scroll-mt-32 rounded-sm border bg-card">
+    <figure id={fixed ? undefined : spec.id} className="min-w-0 scroll-mt-32 rounded-sm border bg-card">
       <figcaption className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 pt-3">
         <h3>{spec.title}{spec.unit && <span className="font-normal text-muted-foreground"> ({spec.unit})</span>}</h3>
         {time && <a href={csv} target="_blank" rel="noopener" className="text-primary underline underline-offset-4">CSV<span className="sr-only"> of {spec.title}</span></a>}
@@ -155,8 +158,9 @@ export function ChartPanel({ spec }: { spec: ChartSpec }) {
             if (drag) setDrag([drag[0], f]);
           },
           onPointerUp: () => {
-            if (drag && Math.abs(drag[1] - drag[0]) > 0.02)
-              useTime.getState().setRange(clampRange([at(Math.min(...drag)), at(Math.max(...drag))], analysis.duration_s));
+            if (!drag) return;
+            if (Math.abs(drag[1] - drag[0]) <= 0.02) useTime.getState().jump(at(drag[1]));
+            else if (!fixed) useTime.getState().setRange(clampRange([at(Math.min(...drag)), at(Math.max(...drag))], analysis.duration_s));
             setDrag(null);
           },
           onPointerCancel: () => setDrag(null),
@@ -168,7 +172,7 @@ export function ChartPanel({ spec }: { spec: ChartSpec }) {
         />
         <div className="pointer-events-none absolute inset-y-0" style={{ left: LEFT, right: RIGHT }}>
           {time && <CursorLine t0={t0} t1={t1} />}
-          {drag && (
+          {drag && !fixed && (
             <span className="absolute inset-y-0 border-x border-primary bg-primary/15" style={{ left: `${Math.min(...drag) * 100}%`, width: `${Math.abs(drag[1] - drag[0]) * 100}%` }} />
           )}
         </div>
@@ -189,16 +193,25 @@ const Overlay = ({ children }: { children: React.ReactNode }) => (
 const seriesVar = (i: number) => slotVar((i % 8) + 1);
 const lineType = (i: number) => (i < 8 ? "solid" : "dashed");
 
-function CursorLine({ t0, t1 }: { t0: number; t1: number }) {
-  const cursor = useTime((s) => s.cursor);
-  if (cursor === null || cursor < t0 || cursor > t1) return null;
-  return <span className="absolute top-2 bottom-7 w-px bg-foreground" style={{ left: `${(100 * (cursor - t0)) / (t1 - t0)}%` }} />;
+/** Written straight to the DOM: it moves on every frame of a replay. */
+export function CursorLine({ t0, t1 }: { t0: number; t1: number }) {
+  const line = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const el = line.current!; // the ref is cleared before this effect ends
+    const show = ({ cursor }: { cursor: number | null }) => {
+      el.hidden = cursor === null || cursor < t0 || cursor > t1;
+      if (cursor !== null) el.style.left = `${(100 * (cursor - t0)) / (t1 - t0)}%`;
+    };
+    show(useTime.getState());
+    return useTime.subscribe(show);
+  }, [t0, t1]);
+  return <span ref={line} hidden className="absolute top-2 bottom-7 w-px bg-foreground" />;
 }
 
 /** Series key plus the recorded value at the time cursor. */
 function Legend({ spec, names, data }: { spec: ChartSpec; names: string[]; data?: SeriesResponse }) {
   const { channels } = useAnalysis().analysis;
-  const cursor = useTime((s) => s.cursor);
+  const cursor = useSlowCursor();
   return (
     <ul className="flex flex-wrap gap-x-5 gap-y-0.5 px-3 pt-1">
       {names.map((n) => {
@@ -207,7 +220,7 @@ function Legend({ spec, names, data }: { spec: ChartSpec; names: string[]; data?
           <li key={n} className="flex items-center gap-2" title={`Source: ${channels[n].source}`}>
             <span aria-hidden className="w-4 border-t-2" style={{ borderColor: `var(--${seriesVar(spec.channels.indexOf(n))})`, borderStyle: lineType(spec.channels.indexOf(n)) }} />
             <span className="text-muted-foreground">{channels[n].label}</span>
-            {cursor !== null && <b className="tabular-nums">{value === null ? "no data" : `${fmtValue(value)} ${channels[n].unit}`}</b>}
+            {cursor !== null && data && <b className="tabular-nums">{value === null ? "no data" : `${fmtValue(value)} ${channels[n].unit}`}</b>}
           </li>
         );
       })}
@@ -215,14 +228,14 @@ function Legend({ spec, names, data }: { spec: ChartSpec; names: string[]; data?
   );
 }
 
-const axisStyle = () => ({
+export const axisStyle = () => ({
   axisLabel: { color: cssColor("muted-foreground"), fontFamily: "B612", fontSize: 11 },
   axisLine: { lineStyle: { color: cssColor("border") } },
   axisTick: { show: false },
   splitLine: { lineStyle: { color: cssColor("grid") } },
 });
 
-const base = () => ({
+export const baseOption = () => ({
   animation: false,
   textStyle: { fontFamily: "B612" },
   grid: { left: LEFT, right: RIGHT, top: TOP, bottom: BOTTOM, outerBoundsMode: "none" },
@@ -235,7 +248,7 @@ const base = () => ({
 });
 
 /** Tooltip as DOM text nodes: names and messages from a log can never become markup. */
-function tooltip(heading: string, rows: { text: string; color?: string }[]): HTMLElement {
+export function tooltip(heading: string, rows: { text: string; color?: string }[]): HTMLElement {
   const root = document.createElement("div");
   root.style.cssText = "max-width:260px;white-space:normal";
   for (const { text, color } of [{ text: heading, color: undefined }, ...rows]) {
@@ -252,13 +265,20 @@ function tooltip(heading: string, rows: { text: string; color?: string }[]): HTM
   return root;
 }
 
+export function timeAxis([t0, t1]: Range, width: number) {
+  const step = STEPS.find((s) => (t1 - t0) / s <= Math.max(3, width / 90)) ?? 14400;
+  const first = Math.ceil(t0 / step);
+  const ticks = Array.from({ length: Math.floor(t1 / step) - first + 1 }, (_, i) => (first + i) * step);
+  return {
+    ...axisStyle(), type: "value", min: t0, max: t1, splitLine: { show: false },
+    axisLabel: { ...axisStyle().axisLabel, customValues: ticks, formatter: (t: number) => fmtT(t, t1 - t0 < 5 ? 1 : 0) },
+  };
+}
+
 function timeOption(spec: ChartSpec, data: SeriesResponse, a: Analysis, [t0, t1]: Range, width: number): echarts.EChartsCoreOption {
   const slots = modeSlots(a.modes);
   const markers = a.events.filter((e) => isMarker(e) && e.t >= t0 && e.t <= t1);
   const muted = cssColor("muted-foreground");
-  const step = STEPS.find((s) => (t1 - t0) / s <= Math.max(3, width / 90)) ?? 14400;
-  const first = Math.ceil(t0 / step);
-  const ticks = Array.from({ length: Math.floor(t1 / step) - first + 1 }, (_, i) => (first + i) * step);
   const series = spec.channels.flatMap((name, i) => {
     const s = data[name];
     if (!s) return [];
@@ -272,14 +292,11 @@ function timeOption(spec: ChartSpec, data: SeriesResponse, a: Analysis, [t0, t1]
   });
 
   return {
-    ...base(),
-    xAxis: {
-      ...axisStyle(), type: "value", min: t0, max: t1, splitLine: { show: false },
-      axisLabel: { ...axisStyle().axisLabel, customValues: ticks, formatter: (t: number) => fmtT(t, t1 - t0 < 5 ? 1 : 0) },
-    },
+    ...baseOption(),
+    xAxis: timeAxis([t0, t1], width),
     yAxis: { ...axisStyle(), type: "value", scale: true, boundaryGap: ["0%", "14%"], axisLabel: { ...axisStyle().axisLabel, formatter: fmtValue } },
     tooltip: {
-      ...base().tooltip, trigger: "axis", axisPointer: { type: "none" },
+      ...baseOption().tooltip, trigger: "axis", axisPointer: { type: "none" },
       formatter: () => {
         const t = useTime.getState().cursor ?? t0;
         const near = markers.filter((e) => Math.abs(e.t - t) < (t1 - t0) * 0.008).slice(0, 4);
@@ -349,8 +366,8 @@ function scatterOption(spec: ChartSpec, data: SeriesResponse, a: Analysis): echa
   });
   const axis = () => ({ ...axisStyle(), type: "value", scale: true, axisLabel: { ...axisStyle().axisLabel, formatter: fmtValue } });
   return {
-    ...base(),
-    grid: { ...base().grid, right: 90 },
+    ...baseOption(),
+    grid: { ...baseOption().grid, right: 90 },
     xAxis: axis(),
     yAxis: axis(),
     visualMap: {
@@ -359,7 +376,7 @@ function scatterOption(spec: ChartSpec, data: SeriesResponse, a: Analysis): echa
       textStyle: { color: cssColor("muted-foreground"), fontSize: 11 }, formatter: (t: number) => fmtT(t, 0), calculable: true,
     },
     tooltip: {
-      ...base().tooltip, trigger: "item",
+      ...baseOption().tooltip, trigger: "item",
       formatter: ({ value: [vx, vy, t] }: { value: number[] }) => tooltip(fmtT(t), [xName, yName].map((n, i) => ({
         text: `${fmtValue(i ? vy : vx)} ${a.channels[n].unit}  ${a.channels[n].label}`,
       }))),

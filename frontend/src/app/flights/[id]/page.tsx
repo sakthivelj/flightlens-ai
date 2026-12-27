@@ -1,9 +1,12 @@
 "use client";
 
+import Link from "next/link";
 import { CircleCheck, CircleDashed, CircleX } from "lucide-react";
 import { Findings } from "@/components/findings";
+import { OLD_ANALYSIS, Origin } from "@/components/origin";
 import { Alert, Metrics, Section, StatusLabel } from "@/components/status";
-import { fmtValue } from "@/lib/flight";
+import { TimeButton } from "@/components/time-button";
+import { bySeverity, fmtValue } from "@/lib/flight";
 import { useAnalysis } from "@/lib/store";
 
 const COVERAGE = {
@@ -13,13 +16,13 @@ const COVERAGE = {
 };
 
 export default function OverviewPage() {
-  const { source, overview, score, coverage, findings, limitations, engine_version } = useAnalysis().analysis;
+  const { source, overview, score, coverage, findings, limitations, incidents, engine_version } = useAnalysis().analysis;
   const count = (s: string) => findings.filter((f) => f.status === s).length;
   const [critical, warning] = [count("critical"), count("warning")];
   return (
     <>
       <p className="text-lg">
-        <b>{critical} critical</b> and <b>{warning} {warning === 1 ? "warning" : "warnings"}</b>.
+        <b>{critical} critical</b> and <b>{warning} {warning === 1 ? "warning" : "warnings"}</b>{incidents.length > 0 && <>, <b>{incidents.length} {incidents.length === 1 ? "incident" : "incidents"}</b></>}.
         {" "}Score {score.value === null ? "not available" : `${score.value} out of 100`}, data coverage {coverage.percent}%.
       </p>
 
@@ -29,6 +32,8 @@ export default function OverviewPage() {
           <ul className="list-disc pl-5">{source.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>
         </Alert>
       )}
+
+      <Incidents />
 
       <Findings items={findings} />
 
@@ -113,5 +118,29 @@ export default function OverviewPage() {
         </details>
       </Section>
     </>
+  );
+}
+
+/** The most severe incidents. The full investigation has its own page. */
+function Incidents() {
+  const { id, analysis: { incidents }, old } = useAnalysis();
+  const page = `/flights/${id}/incidents`;
+  const link = "text-primary underline underline-offset-4";
+  return (
+    <Section title={incidents.length ? `Incidents (${incidents.length})` : "Incidents"}>
+      {incidents.length === 0 ? <p>{old ? OLD_ANALYSIS : "No incident was detected. This does not prove that nothing happened."}</p> : (
+        <ul className="divide-y rounded-sm border bg-card">
+          {incidents.toSorted(bySeverity).slice(0, 3).map((i) => (
+            <li key={i.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 p-3">
+              <StatusLabel status={i.status} className="sm:w-28" />
+              <TimeButton t={i.t} />
+              <Link href={`${page}#${i.id}`} className={`min-w-0 font-bold break-words ${link}`}>{i.title}</Link>
+              <Origin confirmed={i.confirmed} className="text-xs" />
+            </li>
+          ))}
+        </ul>
+      )}
+      {incidents.length > 3 && <p><Link href={page} className={link}>Show all {incidents.length} incidents</Link></p>}
+    </Section>
   );
 }

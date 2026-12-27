@@ -38,7 +38,7 @@ function FindingRow({ finding: f, engineering }: { finding: Finding; engineering
   const noData = f.status === "insufficient_data" || f.status === "unsupported";
   const chart = analysis.charts.find((c) => c.id === f.chart);
   const chartHref = `/flights/${id}/charts#${chart?.id}`;
-  const showChart = chart && (() => router.push(chartHref));
+  const showChart = chart ? () => router.push(chartHref) : undefined;
 
   return (
     <details
@@ -58,15 +58,7 @@ function FindingRow({ finding: f, engineering }: { finding: Finding; engineering
 
         {f.evidence.length > 0 && (
           <Detail title="Evidence">
-            <ul className="grid gap-1.5">
-              {f.evidence.map((e, i) => (
-                <li key={i} className="flex flex-wrap gap-x-2.5">
-                  {e.t !== null && <TimeButton t={e.t} onJump={showChart} />}
-                  <span>{e.text}</span>
-                  {e.source && <span className="text-muted-foreground">({e.source})</span>}
-                </li>
-              ))}
-            </ul>
+            <Evidence items={f.evidence} onJump={showChart} />
           </Detail>
         )}
         {f.missing.length > 0 && <Detail title="Missing from this log"><List items={f.missing} /></Detail>}
@@ -102,9 +94,20 @@ function FindingRow({ finding: f, engineering }: { finding: Finding; engineering
   );
 }
 
-const Detail = ({ title, children }: { title: string; children: React.ReactNode }) => (
+export const Evidence = ({ items, onJump }: { items: Finding["evidence"]; onJump?: () => void }) => (
+  <ul className="grid gap-1.5">
+    {items.map((e, i) => (
+      <li key={i} className="flex flex-wrap gap-x-2.5">
+        {e.t !== null && <TimeButton t={e.t} onJump={onJump} />}
+        <span className="min-w-0 break-words">{e.text}</span>
+        {e.source && <span className="text-muted-foreground">({e.source})</span>}
+      </li>
+    ))}
+  </ul>
+);
+export const Detail = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <div className="grid gap-1"><h3>{title}</h3>{children}</div>
 );
-const List = ({ items }: { items: string[] }) => (
+export const List = ({ items }: { items: string[] }) => (
   <ul className="grid list-disc gap-1 pl-5">{items.map((s, i) => <li key={i}>{s}</li>)}</ul>
 );

@@ -28,7 +28,7 @@ H1 = ParagraphStyle("h1", BODY, fontName="Helvetica-Bold", fontSize=18, leading=
 H2 = ParagraphStyle("h2", BODY, fontName="Helvetica-Bold", fontSize=12, leading=15, spaceBefore=12, spaceAfter=5, textColor=CYAN)
 H3 = ParagraphStyle("h3", BODY, fontName="Helvetica-Bold", fontSize=9.5, leading=13)
 CHARTS = ["altitude", "speed", "battery_voltage", "battery_current", "vibration", "clipping", "gps_sats", "gps_hdop",
-          "board_voltage", "throttle"]
+          "board_voltage", "throttle", "px4_vibration", "px4_battery", "ekf_ratios", "motor_outputs"]
 
 
 def P(text, style=BODY):
@@ -135,6 +135,56 @@ def _path(track):
     return d
 
 
+def _incidents(items):
+    """What happened, what came before it and what may explain it. Recorded and possible stay apart."""
+    out = [P("Incidents", H2)]
+    if not items:
+        return out + [P("No incident was detected. This does not prove that nothing happened.")]
+    order = ("critical", "warning", "information")
+    shown = sorted(sorted(items, key=lambda i: order.index(i["status"]))[:12], key=lambda i: i["t"])
+    line = lambda e: f"{clock(e['t']) + ': ' if e['t'] is not None else ''}{e['text']} [{e['source']}]"
+    for x in shown:
+        out.append(KeepTogether([
+            _badge(x["status"]), P(f"{x['title']} at {clock(x['t'])}", H3), P(x["summary"]),
+            P(("Recorded by the autopilot" if x["confirmed"] else "Found by analysis, not recorded by the autopilot")
+              + f". Confidence that it happened: {x['confidence']}.", SMALL)]))
+        out += [P(f"Evidence: {line(e)}", SMALL) for e in x["evidence"][:6]]
+        if x["before"]:
+            out += [P("Before it", H3), *[P(line(e) + ("" if e["confirmed"] else " (found by analysis)"), SMALL) for e in x["before"][-10:]]]
+        if x["factors"]:
+            out += [P("Possible contributing factors (not proven)", H3)]
+            for c in x["factors"][:5]:
+                out.append(P(f"{c['text']} Confidence: {c['confidence']}.", SMALL))
+                out += [P(f"Evidence: {line(e)}", SMALL) for e in c["evidence"][:3]]
+        for label, texts in (("Other explanations", x["alternatives"]), ("Data that would help", x["missing"]),
+                             ("Inspect", x["inspection"])):
+            if texts:
+                out.append(P(f"{label}: " + " ".join(t.rstrip(".") + "." for t in texts[:8]), SMALL))
+        out.append(Spacer(1, 8))
+    if len(shown) < len(items):
+        out.append(P(f"{len(shown)} of {len(items)} incidents shown, the most serious ones. The full list is in the JSON export.", SMALL))
+    return out
+
+
+def _motors(m):
+    out = [P(m["note"])]
+    if m["motors"]:
+        cell = lambda v, unit: "-" if v is None else f"{v:,g}{unit}"
+        out.append(_table([[P(h, SMALL) for h in ("Motor", "Output", "Mean", "Highest", "At limit", "Speed", "ESC temp.", "Current")]]
+                          + [[P(x["number"]), P(x["output"], SMALL), P(cell(x["mean_pct"], " %")), P(cell(x["max_pct"], " %")),
+                              P(cell(x["saturated_pct"], " %")), P(cell(x["rpm"], " rpm")), P(cell(x["temp_max"], " \u00b0C")),
+                              P(cell(x["current"], " A"))] for x in m["motors"][:32]], [WIDTH / 8] * 8))
+    return out + ([_metrics(m["metrics"])] if m["metrics"] else [])
+
+
+def _spectrum(s):
+    out = [P(s["note"])]
+    for x in s["sources"]:
+        peaks = ", ".join(f"{p['hz']:g} Hz ({p['axis'].upper()})" + (f", {p['note']}" if p["note"] else "") for p in x["peaks"][:5])
+        out.append(P(f"{x['label']} at {x['sample_hz']:g} samples per second: " + (peaks or "no clear peak") + ".", SMALL))
+    return out
+
+
 def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
     if not coords:
         a, flight = scrub_texts(a), flight | {"filename": scrub_name(flight["filename"])}
@@ -162,6 +212,8 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
               P(score["disclaimer"], SMALL)]
 
     story += [P("Flight summary", H2), _metrics(a["overview"])]
+
+    story += _incidents(a["incidents"])
 
     story.append(P("Findings", H2))
     for x in a["findings"]:
@@ -194,6 +246,9 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
     if drawn:
         story += [P("Graphs", H2), *drawn]
     story += [P("Battery", H2), _metrics(a["battery"]), P("Vibration", H2), _metrics(a["vibration"])]
+    story += [P("Motors and ESCs", H2), *_motors(a["motors"]), P("Position estimator (EKF)", H2)]
+    story.append(_metrics(a["ekf"]) if a["ekf"] else P("This log has no estimator records."))
+    story += [P("Frequency analysis", H2), *_spectrum(a["spectrum"])]
 
     story.append(P("Timeline", H2))
     events = [e for e in a["events"] if e["kind"] != "message" or e["status"] != "information"]

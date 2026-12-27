@@ -15,9 +15,7 @@ const MAX_BYTES = 200 * 1024 * 1024;
 
 function problemWith(file: File): string | null {
   const name = file.name.toLowerCase();
-  if (name.endsWith(".ulg")) return "PX4 ULog files are not supported yet. Choose an ArduPilot .bin or .log file.";
-  if (name.endsWith(".tlog")) return "Telemetry logs (.tlog) are not supported yet. Choose an ArduPilot .bin or .log file.";
-  if (!/\.(bin|log)$/.test(name)) return "This file type is not supported. Choose an ArduPilot .bin or .log file.";
+  if (!/\.(bin|log|ulg|tlog)$/.test(name)) return "This file type is not supported. Choose a .bin, .log, .ulg or .tlog file.";
   if (file.size === 0) return "This file is empty. Copy it from the autopilot again.";
   if (file.size > MAX_BYTES) return `This file is ${fmtSize(file.size)}. The limit is ${fmtSize(MAX_BYTES)}.`;
   return null;
@@ -98,13 +96,18 @@ export default function UploadPage() {
           className={cn("grid justify-items-center gap-4 rounded-md border-2 border-dashed border-control bg-card px-5 py-14 text-center", dragging && "border-primary bg-raised")}
         >
           <FileUp className="size-8 text-primary" aria-hidden />
-          <p>Drop an ArduPilot log here, or choose a file.</p>
+          <p>Drop a flight log here, or choose a file.</p>
           <input
-            ref={input} type="file" accept=".bin,.log" hidden
+            ref={input} type="file" accept=".bin,.log,.ulg,.tlog" hidden
             onChange={(e) => { start(e.target.files?.[0]); e.target.value = ""; }}
           />
           <Button size="lg" onClick={() => input.current?.click()}>Choose file</Button>
-          <p className="text-muted-foreground">.bin or .log, up to {fmtSize(MAX_BYTES)}</p>
+          <ul className="text-muted-foreground">
+            <li>ArduPilot DataFlash: .bin or .log</li>
+            <li>PX4 ULog: .ulg</li>
+            <li>MAVLink telemetry from a ground station: .tlog</li>
+            <li>Up to {fmtSize(MAX_BYTES)}</li>
+          </ul>
         </div>
       )}
       {problem && <Alert status="critical">{problem}</Alert>}
@@ -112,8 +115,8 @@ export default function UploadPage() {
       {lost && <Alert status="critical">{error.message}</Alert>}
       <div className="grid gap-2 text-muted-foreground">
         <p>
-          On a multicopter, plane, rover or sub running ArduPilot, logs are in the APM/LOGS folder of the SD card.
-          You can also download them with Mission Planner or QGroundControl.
+          On a vehicle running ArduPilot, logs are in the APM/LOGS folder of the SD card. With PX4, they are in the log folder.
+          You can also download them with Mission Planner or QGroundControl. A log from the vehicle holds more data than a .tlog.
         </p>
         <p>
           The log is sent to the server that runs this site and usually contains the exact flight location.

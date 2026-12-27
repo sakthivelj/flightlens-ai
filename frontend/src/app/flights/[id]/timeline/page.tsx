@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CircleDot, CircleDotDashed } from "lucide-react";
+import { Origin } from "@/components/origin";
 import { STATUS, StatusLabel } from "@/components/status";
 import { TimeButton } from "@/components/time-button";
 import { Button } from "@/components/ui/button";
@@ -70,9 +70,7 @@ export default function TimelinePage() {
               {e.detail && <span className="block">{e.detail}</span>}
               <span className="block text-xs text-muted-foreground">{KINDS[e.kind]}{e.source && `, source: ${e.source}`}</span>
             </span>
-            <span className={cn("inline-flex items-center gap-1.5 self-start text-xs", !e.confirmed && "italic")}>
-              {e.confirmed ? <><CircleDot className="size-3.5" aria-hidden />Recorded</> : <><CircleDotDashed className="size-3.5" aria-hidden />Inferred</>}
-            </span>
+            <Origin confirmed={e.confirmed} className="self-start text-xs" />
           </li>
         ))}
       </ol>

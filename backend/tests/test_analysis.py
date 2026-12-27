@@ -27,7 +27,9 @@ def value(result, key):
 
 def test_normal_flight(tmp_path):
     r, _ = run(tmp_path)
-    assert {f["status"] for f in r["findings"]} <= {"normal", "information"}
+    assert {f["status"] for f in r["findings"] if f["category"] not in ("ekf", "motors")} <= {"normal", "information"}
+    # This small log has no EKF or motor records, and that must not read as healthy.
+    assert {f["status"] for f in r["findings"] if f["category"] in ("ekf", "motors")} == {"insufficient_data"}
     assert r["score"]["value"] == 100
     assert r["source"]["simulated"] and r["source"]["vehicle_type"] == "Multicopter"
     assert r["source"]["firmware_version"] == "V4.5.7"

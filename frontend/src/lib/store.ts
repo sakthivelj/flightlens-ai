@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { Range } from "./flight";
@@ -10,16 +10,37 @@ import type { Analysis, Flight } from "./types";
 export const useTime = create<{
   cursor: number | null;
   range: Range | null; // null: whole flight
-  setCursor: (t: number) => void;
+  playing: boolean; // the replay page moves the cursor
+  setCursor: (t: number) => void; // pointing at something. Ignored while playing, so the pointer does not disturb it
   jump: (t: number) => void; // also leaves a zoom that would hide t
   setRange: (range: Range | null) => void;
 }>((set) => ({
   cursor: null,
   range: null,
-  setCursor: (cursor) => set({ cursor }),
+  playing: false,
+  setCursor: (cursor) => set((s) => (s.playing ? s : { cursor })),
   jump: (t) => set(({ range }) => ({ cursor: t, range: range && t >= range[0] && t <= range[1] ? range : null })),
   setRange: (range) => set({ range }),
 }));
+
+/** The cursor for text in React components, at most ten times a second so that playback stays smooth. */
+export function useSlowCursor() {
+  const [cursor, setCursor] = useState(() => useTime.getState().cursor);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const show = () => {
+      timer = undefined;
+      setCursor(useTime.getState().cursor);
+    };
+    show();
+    const unsubscribe = useTime.subscribe(() => { timer ??= setTimeout(show, 100); });
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
+  }, []);
+  return cursor;
+}
 
 export interface HistoryEntry {
   id: string;
@@ -62,7 +83,12 @@ export const useHistory = create<{
   ),
 );
 
-export const FlightContext = createContext<{ id: string; analysis: Analysis } | null>(null);
+/** Fields that analyses stored by version 0.1 do not have. */
+const ABSENT = { ekf: [], motors: { note: "", layout: null, motors: [], metrics: [] }, spectrum: { note: "", sources: [] }, incidents: [] };
+export const complete = (a: Analysis): Analysis => ({ ...ABSENT, ...a, track: { ...a.track, waypoints: a.track.waypoints ?? [] } });
+
+/** `old`: analysed before incidents, EKF, motors and frequency existed, so their absence says nothing about the flight. */
+export const FlightContext = createContext<{ id: string; analysis: Analysis; old: boolean } | null>(null);
 
 /** Only for pages under flights/[id], whose layout renders them once analysis is available. */
 export function useAnalysis() {

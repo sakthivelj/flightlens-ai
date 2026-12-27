@@ -26,8 +26,8 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-export const getSeries = async (id: string, names: string[], range: [number, number] | null, signal: AbortSignal) => {
-  const q = new URLSearchParams({ names: names.join(","), points: "2000" });
+export const getSeries = async (id: string, names: string[], range: [number, number] | null, signal: AbortSignal, points = 2000) => {
+  const q = new URLSearchParams({ names: names.join(","), points: String(points) });
   if (range) {
     // Fetch just past both edges so lines run to the edge of the plot.
     const pad = Math.min(2, range[1] - range[0]);

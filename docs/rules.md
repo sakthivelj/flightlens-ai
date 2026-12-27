@@ -53,7 +53,7 @@ Only as good as the current sensor calibration and the BATT_CAPACITY setting.
 ## BAT-003 Battery internal resistance
 
 - Version: 1.0
-- Autopilots: ArduPilot
+- Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: BAT.Volt, BAT.Curr
 - Unit: mΩ
@@ -75,7 +75,7 @@ Checks variation, as the ArduPilot guide does. In logs faster than 4 Hz, single 
 ## PWR-002 How the log ends
 
 - Version: 1.1
-- Autopilots: ArduPilot
+- Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: EV or ARM, altitude
 - Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
@@ -85,7 +85,7 @@ A log that stops while armed is a fact. Why it stopped cannot be known from the 
 ## GPS-001 GPS fix
 
 - Version: 1.1
-- Autopilots: ArduPilot
+- Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: GPS.Status
 - Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
@@ -147,9 +147,185 @@ Sensor, estimator and system errors other than failsafes and crashes.
 ## LOG-001 Log quality
 
 - Version: 1.0
-- Autopilots: ArduPilot
+- Autopilots: ArduPilot, PX4, other
 - Vehicles: All
 - Needs: file
 - Reference: https://ardupilot.org/copter/docs/common-logs.html
 
 Damaged parts are skipped, so results cover only the readable part.
+
+## EKF-001 EKF test ratios
+
+- Version: 1.0
+- Autopilots: ArduPilot, PX4
+- Vehicles: All
+- Needs: XKF4.SV, XKF4.SP, XKF4.SH, XKF4.SM
+- Shortest event: 1 s
+- Reference: https://ardupilot.org/copter/docs/common-ekf-inav-failsafe.html
+
+Judges the core in use. Above 1, sensors and motion estimate disagree; it does not show which of them is wrong.
+
+## EKF-002 EKF core changes
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: All
+- Needs: XKF4.PI
+- Reference: https://ardupilot.org/copter/docs/common-ek3-affinity-lane-switching.html
+
+A change shows that the autopilot found another core healthier. It does not show which sensor caused it.
+
+## EKF-003 EKF position resets
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: All
+- Needs: XKF4.OFN, XKF4.OFE
+- Unit: m
+- Reference: https://ardupilot.org/copter/docs/common-ekf-inav-failsafe.html
+
+The size is the one the EKF logged. Height and yaw resets are listed when the log has them as events.
+
+## EKF-004 EKF faults and sensor timeouts
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: All
+- Needs: XKF4.FS, XKF4.TS
+- Shortest event: 1 s
+- Reference: https://github.com/ArduPilot/ardupilot/blob/master/libraries/AP_NavEKF3/AP_NavEKF3_Outputs.cpp
+
+Airspeed and drag timeouts are left out, because they are also set on vehicles without such a sensor.
+
+## EKF-005 Compass consistency
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: All
+- Needs: MAG, COMPASS_USE
+- Unit: mGauss
+- Shortest event: 2 s
+- Reference: https://ardupilot.org/copter/docs/common-diagnosing-problems-using-logs.html
+
+Looks only at compasses that the settings allow. The arming limits are applied to the flight; they are not flight limits.
+
+## MOT-001 Motor output at its limit
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: Multicopter, VTOL
+- Needs: RCOU, MOT_PWM_MIN, MOT_PWM_MAX, MOT_SPIN_MAX
+- Unit: %
+- Shortest event: 1 s
+- Reference: https://ardupilot.org/copter/docs/thrust_loss_yaw_imbalance.html
+
+An output at its limit shows a demand, not a fault. It cannot tell a weak motor from wind, weight or a hard manoeuvre.
+
+## MOT-002 Balance between motors in hover
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: Multicopter, VTOL
+- Needs: RCOU, ATT, GPS.Spd
+- Unit: %
+- Shortest event: 5 s
+- Reference: https://ardupilot.org/copter/docs/thrust_loss_yaw_imbalance.html
+
+Needs five seconds of level, slow flight. The limits are a choice of this program, because ArduPilot gives none for the outputs.
+
+## MOT-003 Thrust loss and yaw imbalance warnings
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: Multicopter, VTOL
+- Needs: ERR, MSG, MOTB.FailFlags
+- Reference: https://ardupilot.org/copter/docs/thrust_loss_yaw_imbalance.html
+
+Reports what the autopilot detected. The motor number in its message is the one that worked hardest, not a proven failure.
+
+## MOT-004 ESC telemetry
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: All
+- Needs: ESC.Temp, ESC.Err, EDT2.Status
+- Unit: °C
+- Reference: https://ardupilot.org/copter/docs/common-esc-telemetry.html
+
+Temperatures are reported, not judged: each ESC type has its own limit, and the log does not say which type it is.
+
+## MOT-005 Motor speed against motor output
+
+- Version: 1.0
+- Autopilots: ArduPilot
+- Vehicles: Multicopter, VTOL
+- Needs: ESC.RPM, RCOU
+- Unit: rpm
+- Shortest event: 5 s
+- Reference: https://ardupilot.org/copter/docs/common-esc-telemetry.html
+
+Assumes that all motors and propellers are the same type. Compares each motor with the others, never with a fixed value.
+
+## PX4-VIB-001 Vibration level (PX4 metric)
+
+- Version: 1.0
+- Autopilots: PX4
+- Vehicles: Multicopter, Helicopter, VTOL, Fixed-wing
+- Needs: PX4V.Acc
+- Unit: m/s²
+- Shortest event: 2 s
+- Reference: https://docs.px4.io/main/en/assembly/vibration_isolation.html
+
+Uses the bands that Flight Review, PX4's log viewer, draws. They apply from PX4 1.13, when the unit changed.
+
+## PX4-BAT-001 Battery level against your limits
+
+- Version: 1.0
+- Autopilots: PX4
+- Vehicles: All
+- Needs: BAT.RemPct, BAT_LOW_THR, BAT_CRIT_THR
+- Unit: %
+- Reference: https://docs.px4.io/main/en/config/safety.html
+
+PX4 estimates the remaining charge. The estimate is only as good as the cell count, voltage and capacity settings.
+
+## PX4-FS-001 Failsafes (PX4)
+
+- Version: 1.0
+- Autopilots: PX4
+- Vehicles: All
+- Needs: FSAF.On, MSG
+- Reference: https://docs.px4.io/main/en/config/safety.html
+
+Counts failsafes recorded while armed. The conditions listed were set at that moment; they are not a proven cause.
+
+## PX4-FLT-001 Loss of control, kill switch and termination
+
+- Version: 1.0
+- Autopilots: PX4
+- Vehicles: All
+- Needs: FDET.Bits, MSG
+- Reference: https://github.com/PX4/PX4-Autopilot/blob/v1.16.0/src/modules/commander/failure_detector/FailureDetector.cpp
+
+PX4 has no crash check. Its failure detector watches the roll and pitch angle, so other crashes do not appear here.
+
+## PX4-ERR-001 Errors reported by PX4
+
+- Version: 1.0
+- Autopilots: PX4
+- Vehicles: All
+- Needs: MSG
+- Reference: https://docs.px4.io/main/en/dev_log/logging.html
+
+Uses the level that PX4 gave each message. Some error level messages have no effect on the flight.
+
+## PX4-LOG-001 Logging dropouts
+
+- Version: 1.0
+- Autopilots: PX4
+- Vehicles: All
+- Needs: DROP.Ms
+- Unit: ms
+- Reference: https://docs.px4.io/main/en/dev_log/logging.html
+
+PX4 notes how long it could not write. Very short dropouts are common and have little effect on the results.

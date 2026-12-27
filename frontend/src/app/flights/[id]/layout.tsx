@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import {
-  Activity, BatteryMedium, ChartLine, Download, FlaskConical, Gauge, ListOrdered, Map, PanelLeftClose, PanelLeftOpen, SlidersHorizontal,
+  Activity, AudioWaveform, BatteryMedium, ChartLine, Compass, Download, Fan, FlaskConical, Gauge, ListOrdered, Map, Menu, PanelLeftClose, PanelLeftOpen,
+  Rotate3d, SearchAlert, SlidersHorizontal,
 } from "lucide-react";
 import { DeleteFlight } from "@/components/delete-flight";
 import { FlightStrip } from "@/components/flight-strip";
@@ -12,16 +13,21 @@ import { Alert } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { ApiError, useFlight } from "@/lib/api";
 import { fmtSize, fmtT } from "@/lib/flight";
-import { FlightContext, useHistory, useTime } from "@/lib/store";
+import { complete, FlightContext, useHistory, useTime } from "@/lib/store";
 import type { Flight } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const SECTIONS = [
   ["", "Overview", Gauge],
+  ["/incidents", "Incidents", SearchAlert],
+  ["/replay", "Replay", Rotate3d],
   ["/charts", "Charts", ChartLine],
   ["/map", "Map", Map],
   ["/battery", "Battery", BatteryMedium],
   ["/vibration", "Vibration", Activity],
+  ["/ekf", "EKF", Compass],
+  ["/motors", "Motors", Fan],
+  ["/frequency", "Frequency", AudioWaveform],
   ["/timeline", "Timeline", ListOrdered],
   ["/parameters", "Parameters", SlidersHorizontal],
 ] as const;
@@ -34,7 +40,10 @@ export default function FlightLayout({ children }: { children: React.ReactNode }
 
   useEffect(() => { if (flight) save(flight); }, [flight, save]);
   useEffect(() => { if (gone) markGone(id); }, [gone, id, markGone]);
-  useEffect(() => () => useTime.setState({ cursor: null, range: null }), [id]);
+  useEffect(() => () => useTime.setState({ cursor: null, range: null, playing: false }), [id]);
+
+  const analysis = flight?.analysis;
+  const context = useMemo(() => analysis && { id, analysis: complete(analysis), old: !("incidents" in analysis) }, [id, analysis]);
 
   if (gone)
     return (
@@ -58,7 +67,7 @@ export default function FlightLayout({ children }: { children: React.ReactNode }
         <div className="flex gap-2"><UploadLink /><Delete flight={flight} /></div>
       </Notice>
     );
-  if (!flight.analysis)
+  if (!context)
     return (
       <Notice title={flight.status === "queued" ? "Waiting for analysis to start" : "Analysing the log"}>
         <p className="break-all">{flight.filename}, {fmtSize(flight.size_bytes)}</p>
@@ -68,7 +77,7 @@ export default function FlightLayout({ children }: { children: React.ReactNode }
     );
 
   return (
-    <FlightContext value={{ id, analysis: flight.analysis }}>
+    <FlightContext value={context}>
       <Dashboard flight={flight}>{children}</Dashboard>
     </FlightContext>
   );
@@ -92,6 +101,8 @@ function Dashboard({ flight, children }: { flight: Flight; children: React.React
   const pathname = usePathname();
   const base = `/flights/${flight.id}`;
   const [collapsed, setCollapsed] = useState(false);
+  const [menu, setMenu] = useState(false); // small screens only
+  const current = SECTIONS.find(([path]) => pathname === base + path)?.[1];
   useEffect(() => { document.title = `${flight.filename} | FlightLens AI`; }, [flight.filename, pathname]);
   const facts = [
     ["Firmware", [source.firmware, source.firmware_version].filter(Boolean).join(" ")],
@@ -129,15 +140,22 @@ function Dashboard({ flight, children }: { flight: Flight; children: React.React
       <div className="flex flex-1 flex-col md:flex-row">
         <nav
           aria-label="Flight sections"
-          className={cn("flex shrink-0 overflow-x-auto border-b bg-card [scrollbar-width:none] md:sticky md:top-22 md:flex-col md:self-start md:border-b-0 md:bg-transparent md:p-2", collapsed ? "md:w-14" : "md:w-44")}
+          className={cn("grid shrink-0 grid-cols-2 border-b bg-card md:sticky md:top-22 md:block md:self-start md:border-b-0 md:bg-transparent md:p-2", collapsed ? "md:w-14" : "md:w-44")}
         >
+          <button
+            type="button" aria-expanded={menu} onClick={() => setMenu(!menu)}
+            className="col-span-2 flex h-11 items-center gap-2.5 px-4 font-bold -outline-offset-2 hover:bg-raised md:hidden"
+          >
+            <Menu className="size-4 shrink-0" aria-hidden />Section: {current}
+          </button>
           {SECTIONS.map(([path, label, Icon]) => {
             const active = pathname === base + path;
             return (
               <Link
-                key={path} href={base + path} aria-current={active ? "page" : undefined} title={collapsed ? label : undefined}
+                key={path} href={base + path} aria-current={active ? "page" : undefined} title={collapsed ? label : undefined} onClick={() => setMenu(false)}
                 className={cn(
-                  "flex h-11 shrink-0 items-center gap-2.5 border-b-2 border-transparent px-3 -outline-offset-2 hover:bg-raised md:h-9 md:rounded-sm md:border-b-0",
+                  "h-11 items-center gap-2.5 border-l-4 border-transparent px-3 -outline-offset-2 hover:bg-raised md:flex md:h-9 md:rounded-sm md:border-l-0",
+                  menu ? "flex" : "hidden",
                   active && "border-primary bg-raised font-bold text-primary",
                 )}
               >
