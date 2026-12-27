@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: backend/requirements*.txt }
+      - run: pip install -r requirements-dev.txt
+      - run: python tests/fetch_real_logs.py
+      - run: python -m pytest -q
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm install -g pnpm@11
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build --detach
+      - name: Analyse a real log through the web container
+        run: |
+          python3 backend/tests/fetch_real_logs.py
+          for i in $(seq 30); do curl -sf localhost:3000/api/health && break; sleep 2; done
+          id=$(curl -sf -F file=@backend/tests/real_logs/mechanical_fail.log localhost:3000/api/flights | jq -r .id)
+          for i in $(seq 30); do
+            status=$(curl -sf localhost:3000/api/flights/$id | jq -r .status)
+            [ "$status" = done ] && break; sleep 2
+          done
+          curl -sf localhost:3000/api/flights/$id | jq -e '.status == "done"'
+          curl -sf localhost:3000/api/flights/$id/report.pdf | head -c 5 | grep -q %PDF
+      - if: always()
+        run: docker compose logs

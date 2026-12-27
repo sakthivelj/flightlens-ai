@@ -1,0 +1,135 @@
+@import "tailwindcss";
+@import "@fontsource/b612/400.css";
+@import "@fontsource/b612/700.css";
+
+:root {
+  color-scheme: light;
+  --background: #f1f4f8;
+  --card: #ffffff;
+  --raised: #e6ecf3;
+  --border: #cbd6e2;
+  --control: #7a8ca0;
+  --foreground: #10233a;
+  --muted-foreground: #4d6177;
+  --primary: #0b648c;
+  --primary-foreground: #ffffff;
+  --normal: #12702c;
+  --information: #1f62ad;
+  --warning: #865500;
+  --critical: #bb2329;
+  --unknown: #5a6b7f;
+  --grid: #e2e8ef;
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --series-5: #ee7fac;
+  --series-6: #008a17;
+  --series-7: #6a4ce2;
+  --series-8: #ec4647;
+  --time-early: #84b9f3;
+  --time-late: #0e3d7e;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #091424;
+  --card: #0f1d33;
+  --raised: #182a45;
+  --border: #263a57;
+  --control: #6a81a0;
+  --foreground: #e6edf6;
+  --muted-foreground: #9fb1c8;
+  --primary: #45c4e8;
+  --primary-foreground: #06182a;
+  --normal: #4cc96f;
+  --information: #6fb1f7;
+  --warning: #fbb315;
+  --critical: #ff7a78;
+  --unknown: #9fb1c8;
+  --grid: #1c2e49;
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --series-5: #e24d8b;
+  --series-6: #0aac23;
+  --series-7: #9887ef;
+  --series-8: #eb6263;
+  --time-early: #1757ac;
+  --time-late: #cce3fd;
+}
+
+@theme inline {
+  --font-sans: "B612", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-card: var(--card);
+  --color-raised: var(--raised);
+  --color-border: var(--border);
+  --color-control: var(--control);
+  --color-foreground: var(--foreground);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-normal: var(--normal);
+  --color-information: var(--information);
+  --color-warning: var(--warning);
+  --color-critical: var(--critical);
+  --color-unknown: var(--unknown);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-size: 0.875rem;
+    line-height: 1.55;
+  }
+  h1, h2, h3 {
+    font-weight: 700;
+    line-height: 1.25;
+    text-wrap: balance;
+  }
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+  button:not(:disabled), summary, select, [type="checkbox"] {
+    cursor: pointer;
+  }
+}
+
+/* Flight strip playhead: a native range input laid over the mode bar. */
+.playhead {
+  appearance: none;
+  background: transparent;
+  cursor: ew-resize;
+}
+.playhead::-webkit-slider-runnable-track {
+  height: 100%;
+}
+.playhead::-webkit-slider-thumb {
+  appearance: none;
+  width: 3px;
+  height: 100%;
+  background: var(--foreground);
+}
+.playhead::-moz-range-thumb {
+  width: 3px;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: var(--foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

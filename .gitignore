@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/data/
+backend/tests/real_logs/
+node_modules/
+.next/
+*.tsbuildinfo
+.env
+.env.local
+.claude/
+# Flight logs can reveal where people fly and live.
+*.bin
+*.BIN
+*.tlog
+*.ulg
+*.log
