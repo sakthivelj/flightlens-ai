@@ -16,4 +16,4 @@ for r in catalogue():
     if r["min_duration_s"]:
         out.append(f"- Shortest event: {r['min_duration_s']:g} s")
     out += [f"- Reference: {r['doc']}", "", r["limitations"], ""]
-Path(__file__).with_name("rules.md").write_text("\n".join(out), "utf-8")
+Path(__file__).with_name("rules.md").write_text("\n".join(out), "utf-8", newline="\n")

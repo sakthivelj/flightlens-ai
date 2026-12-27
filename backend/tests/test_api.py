@@ -1,11 +1,18 @@
+import base64
 import io
+import json
+import re
 import time
+import zlib
 
+import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 from make_log import make
 
-from app import main, series, store
+from app import main, privacy, report, series, store
+from app.analysis import analyse
+from app.parsers import parse
 
 
 @pytest.fixture
@@ -196,3 +203,111 @@ def test_purge_keeps_an_upload_that_starts_meanwhile(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "_run", run)
     store.purge()
     assert store.folder(new[0]).exists()
+
+
+# --- second review ----------------------------------------------------------------------------
+
+
+def pdf_text(content):
+    """The text of our own PDFs, which use the built-in fonts and one string per piece of a line."""
+    pages = [zlib.decompress(base64.a85decode(s.strip().removesuffix(b"~>")))
+             for s in re.findall(rb"/ASCII85Decode /FlateDecode.*?stream\r?\n(.*?)endstream", content, re.S)]
+    parts = re.findall(rb"\(((?:\\.|[^\\)])*)\) Tj", b"\n".join(pages))
+    text = " ".join(re.sub(rb"\\([()\\])", rb"\1", p).decode("cp1252") for p in parts)
+    return re.sub(r"\s+", " ", text)
+
+
+@pytest.fixture
+def result(tmp_path):
+    """(analysis, folder with no series) of a flight, to change and print."""
+    make(tmp_path / "a", "crash")
+    pl.DataFrame(schema={"channel": pl.String, "t": pl.Float64, "v": pl.Float64}).write_parquet(tmp_path / "series.parquet")
+    return analyse(parse(tmp_path / "a"))[0], tmp_path
+
+
+def printed(a, folder, coords=False):
+    return pdf_text(report.build({"filename": "a.bin"}, a, folder, coords))
+
+
+def test_results_of_version_01_say_what_was_not_checked(client, tmp_path):
+    make(tmp_path / "a.bin")
+    id = send(client, tmp_path / "a.bin").json()["id"]
+    a = wait(client, id)["analysis"]
+    assert "outdated" not in a and "No incident was detected" in pdf_text(client.get(f"/api/flights/{id}/report.pdf").content)
+    for key in ("ekf", "motors", "spectrum", "incidents"):
+        del a[key]
+    del a["track"]["waypoints"]
+    (store.folder(id) / "analysis.json").write_text(json.dumps(a | {"engine_version": "0.1.0"}), "utf-8")
+    for coords in (0, 1):
+        r = client.get(f"/api/flights/{id}/report.pdf?coords={coords}")
+        text = pdf_text(r.content)
+        assert r.status_code == 200 and text.count("An earlier version of FlightLens AI made this analysis") == 3
+        assert "No incident was detected" not in text and "no estimator records" not in text
+        got = client.get(f"/api/flights/{id}/export.json?coords={coords}").json()["analysis"]
+        assert got["outdated"] == store.OUTDATED and not {"incidents", "ekf", "motors", "spectrum"} & set(got)
+        assert "waypoints_local" not in got["track"]
+    assert "incidents" not in client.get(f"/api/flights/{id}").json()["analysis"]  # this is how the web app knows
+
+
+def test_pdf_keeps_the_whole_chain_of_events(result):
+    a, folder = result
+    x = a["incidents"][0]
+    x["before"] = [{"t": i, "text": f"earlier{i}.", "source": "ERR", "confirmed": True} for i in range(20)]
+    x["evidence"] = [{"t": i, "text": f"fact{i}.", "source": "ERR"} for i in range(12)]
+    text = printed(a, folder)
+    assert all(f"earlier{i}." in text for i in range(20)) and all(f"fact{i}." in text for i in range(12))
+
+
+def test_pdf_draws_every_motor():
+    n = 14
+    spec = {"title": "Motor outputs", "unit": "%", "kind": "time", "lines": [], "channels": [f"m{i}" for i in range(n)]}
+    data = {f"m{i}": ([0, 1, 2], [i, i, i + 1]) for i in range(n)}
+    block = report._chart(spec, data, {k: {"label": f"Motor {k}"} for k in data}, 2)
+    legend, drawing = block._content[0].text, block._content[1]
+    assert all(f"Motor m{i}<" in legend + "<" or f"Motor m{i}&" in legend for i in range(n))
+    assert sum(type(s).__name__ == "PolyLine" for s in drawing.contents) == n
+
+
+def test_simulation_is_not_called_the_ardupilot_simulator(result):
+    a, folder = result
+    a["source"]["format"] = "PX4 ULog"
+    text = printed(a, folder)
+    assert "recorded in a simulation" in text and "SITL" not in text and "ArduPilot simulator" not in text
+
+
+def test_export_leaves_out_distant_missions_and_position_parameters(result):
+    a, _ = result
+    a["track"]["home"] = {"lat": 47.3977418, "lon": 179.9999}
+    a["track"]["waypoints"] = [{"seq": i, "name": "Waypoint", "lat": lat, "lon": lon, "alt": None}
+                               for i, (lat, lon) in enumerate(((47.3977418, -179.9999), (0.0, 179.9), (40.0, 170.0)))]
+    a["parameters"] = {"SIH_LOC_LAT0": 47.39, "SIH_LOC_LON0": 8.54, "BCN_LATITUDE": 1.0, "PLATFORM": 3.0}
+    out = privacy.anonymise(a)
+    assert [w["seq"] for w in out["track"]["waypoints_local"]] == [0]
+    assert out["track"]["waypoints_local"][0]["east_m"] == pytest.approx(15, abs=1)  # across the date line
+    assert "2 mission items were left out" in out["track"]["note"]
+    assert out["parameters"] == {"PLATFORM": 3.0}
+
+
+@pytest.mark.parametrize("text", [
+    "home 47.397 8.545", "home 47.397N, 8.545E", "47\u00b023'51.9\"N 8\u00b032'44.1\"E", "47\u00b0 23.865' N", "47 23 51.9 N",
+    "47,3977418 8,5455939", "lon 5455939", "LAT=5455939", "lat: 47.397", "lng_e7=5455939", "4723.8654,N", "at 473977418"])
+def test_positions_in_any_notation_are_removed(result, text):
+    a, _ = result
+    a["events"][0]["title"] = a["findings"][0]["evidence"][0]["text"] = a["modes"][0]["name"] = text
+    a["findings"][0]["evidence"][0]["source"] = "STATUSTEXT"
+    out = privacy.anonymise(a)
+    for got in (out["events"][0]["title"], out["findings"][0]["evidence"][0]["text"], out["modes"][0]["name"]):
+        assert "[position]" in got and not re.search(r"\d", got)
+
+
+@pytest.mark.parametrize("text", ["Battery 1: lowest 14.25 V at 12.5 %", "Roll 45\u00b0, limit 30\u00b0", "1,234,567 bytes",
+                                  "V4.5.7 (abcdef12)", "Flat 5 m, plateau 7", "Motor 3 at 1200 rpm for 10 30 20 s"])
+def test_other_numbers_stay(text):
+    assert privacy.scrub(text) == text
+
+
+def test_scrubbing_a_hostile_text_is_quick():
+    start = time.perf_counter()
+    for text in ("1 " * 50_000, "lat " * 25_000, "1\u00b0" * 50_000, "9" * 100_000, "lat" + " " * 100_000, "1.234 " * 17_000):
+        privacy.scrub(text)
+    assert time.perf_counter() - start < 2

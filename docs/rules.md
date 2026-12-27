@@ -41,7 +41,7 @@ Uses the limits set on this vehicle, for up to two batteries. It cannot tell whe
 
 ## BAT-002 Battery capacity used
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: BAT.CurrTot, BATT_CAPACITY
@@ -52,7 +52,7 @@ Only as good as the current sensor calibration and the BATT_CAPACITY setting.
 
 ## BAT-003 Battery internal resistance
 
-- Version: 1.0
+- Version: 1.1
 - Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: BAT.Volt, BAT.Curr
@@ -74,7 +74,7 @@ Checks variation, as the ArduPilot guide does. In logs faster than 4 Hz, single 
 
 ## PWR-002 How the log ends
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: EV or ARM, altitude
@@ -94,7 +94,7 @@ Keeps "the receiver lost its fix" apart from "no records were logged".
 
 ## GPS-002 GPS quality
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: GPS.HDop, GPS.NSats
@@ -116,7 +116,7 @@ Compares each step in position with the speed the same receiver reported.
 
 ## EVT-001 Crash or loss of control
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR, EV
@@ -126,7 +126,7 @@ Reports what the autopilot detected. A crash that it did not detect will not app
 
 ## EVT-002 Failsafes
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR, MODE.Rsn, MSG
@@ -136,7 +136,7 @@ Counts failsafes recorded while armed. Bench tests while disarmed are left out.
 
 ## EVT-003 Errors recorded by the autopilot
 
-- Version: 1.1
+- Version: 1.2
 - Autopilots: ArduPilot
 - Vehicles: All
 - Needs: ERR
@@ -146,7 +146,7 @@ Sensor, estimator and system errors other than failsafes and crashes.
 
 ## LOG-001 Log quality
 
-- Version: 1.0
+- Version: 1.1
 - Autopilots: ArduPilot, PX4, other
 - Vehicles: All
 - Needs: file
@@ -156,7 +156,7 @@ Damaged parts are skipped, so results cover only the readable part.
 
 ## EKF-001 EKF test ratios
 
-- Version: 1.0
+- Version: 1.1
 - Autopilots: ArduPilot, PX4
 - Vehicles: All
 - Needs: XKF4.SV, XKF4.SP, XKF4.SH, XKF4.SM
@@ -291,7 +291,7 @@ PX4 estimates the remaining charge. The estimate is only as good as the cell cou
 
 ## PX4-FS-001 Failsafes (PX4)
 
-- Version: 1.0
+- Version: 1.1
 - Autopilots: PX4
 - Vehicles: All
 - Needs: FSAF.On, MSG
@@ -301,7 +301,7 @@ Counts failsafes recorded while armed. The conditions listed were set at that mo
 
 ## PX4-FLT-001 Loss of control, kill switch and termination
 
-- Version: 1.0
+- Version: 1.1
 - Autopilots: PX4
 - Vehicles: All
 - Needs: FDET.Bits, MSG
@@ -311,7 +311,7 @@ PX4 has no crash check. Its failure detector watches the roll and pitch angle, s
 
 ## PX4-ERR-001 Errors reported by PX4
 
-- Version: 1.0
+- Version: 1.1
 - Autopilots: PX4
 - Vehicles: All
 - Needs: MSG

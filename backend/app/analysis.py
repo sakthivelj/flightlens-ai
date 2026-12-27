@@ -19,6 +19,7 @@ PLANE_CRASH = re.compile(r"^(?:crash|hard landing) detected", re.I)
 BOARD = re.compile(r"^(\S.*?) [0-9A-F]{8} [0-9A-F]{8} [0-9A-F]{8}$")
 ENOUGH = 0.9  # share of the time that must have records before it counts as covered
 MAX_EVENTS = 2000
+BARE = re.compile(r"([A-Z][A-Z0-9]{1,3})(\[\d\])?(?:\.([A-Za-z]\w*))?")  # a record, or one field of it
 RECORD = re.compile(r"\b([A-Z][A-Z0-9]{1,4})(\[\d\])?\.([A-Za-z]\w*)")
 COMMANDS = {16: "Waypoint", 17: "Loiter", 18: "Loiter turns", 19: "Loiter time", 20: "Return to launch", 21: "Land",
             22: "Takeoff", 31: "Loiter to altitude", 82: "Spline waypoint", 84: "VTOL takeoff", 85: "VTOL land", 201: "Region of interest"}
@@ -223,6 +224,7 @@ class Flight:
         self.gps = self.gpa = None
         self.fix, self.gps_gaps, self.no_fix = np.array([], bool), [], []
         self.home = self.home_source = None
+        self.homes = None  # times and places of every home position recorded up to the last disarm
         g = self.log.get("GPS", "Status", "Lat", "Lng")
         if not g:
             return
@@ -251,16 +253,19 @@ class Flight:
         org = self.log.get("ORGN", "Type", "Lat", "Lng")
         if org is not None and (org["Type"] == 1).any():
             k = np.flatnonzero((org["Type"] == 1) & (np.abs(org["Lat"]) > 1e-6)
-                               & (np.abs(org["Lat"]) <= 90) & (np.abs(org["Lng"]) <= 180))
+                               & (np.abs(org["Lat"]) <= 90) & (np.abs(org["Lng"]) <= 180)
+                               # PX4 moves home to where the vehicle landed (Commander.cpp)
+                               & (org["t"] <= (self.armed[-1][1] if self.armed else np.inf)))
             if len(k):
+                self.homes = org["t"][k], org["Lat"][k], org["Lng"][k]
                 self.home = (float(org["Lat"][k[-1]]), float(org["Lng"][k[-1]]))
-                self.home_source = "home position recorded by the autopilot (ORGN)"
+                self.home_source = "home position recorded by the autopilot at that time"
         if self.home is None and self.fix.any():
             after = self.fix & (t >= (self.armed[0][0] if self.armed else 0))
             if after.any():
                 k = np.flatnonzero(after)[0]
                 self.home = (float(g["Lat"][k]), float(g["Lng"][k]))
-                self.home_source = "first 3D fix after arming; the log has no recorded home position"
+                self.home_source = "first 3D fix after arming; the log has no home position recorded before the last disarm"
 
     def track(self) -> dict:
         out = {"segments": [], "home": None, "takeoff": None, "landing": None,
@@ -592,11 +597,15 @@ class Flight:
                 avg = dist / float(dt[ok].sum())
             m = self.fix & (inside(self.gps["t"], self.window) if self.window else True)
             if self.home and m.any():
-                far = float(distance_m(*self.home, self.gps["Lat"][m], self.gps["Lng"][m]).max())
+                home = self.home
+                if self.homes:  # each flight in the log is measured from its own home
+                    i = np.maximum(np.searchsorted(self.homes[0], self.gps["t"][m], "right") - 1, 0)
+                    home = self.homes[1][i], self.homes[2][i]
+                far = float(distance_m(*home, self.gps["Lat"][m], self.gps["Lng"][m]).max())
         none = "No usable GPS position in this log."
         out += [M("distance", "Distance travelled", dist, "m", "integral of GPS.Spd",
                   f"Ground distance {where}. Periods without GPS are left out." if dist is not None else none, 0),
-                M("max_distance", "Maximum distance from home", far, "m", "GPS.Lat, GPS.Lng",
+                M("max_distance", "Maximum distance from home", far, "m", "GPS.Lat, GPS.Lng" + ", ORGN" * bool(self.homes),
                   f"Home is the {self.home_source}." if far is not None else none, 0),
                 M("avg_speed", "Average ground speed", avg, "m/s", "GPS.Spd", where.capitalize() + "." if avg is not None else none)]
         out.append(self._peak("max_roll", "Maximum roll", "roll", lambda v: np.abs(v).argmax()))
@@ -608,11 +617,12 @@ class Flight:
         names = list(dict.fromkeys(m["name"] for m in self.modes))
         out.append(M("modes", "Flight modes", ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "") or None, "", "MODE", "" if names else "No mode records."))
         known = bool(self.log.get("MODE") or self.log.get("EV") or self.log.get("ERR"))
-        warn = sum(e["status"] in ("warning", "critical") for e in self.events)
+        # PX4 messages of level "error" are shown as information, but they were recorded as errors.
+        warn = sum(e["status"] in ("warning", "critical") or (e["kind"], e["source"]) == ("error", "MSG") for e in self.events)
         # One failsafe can appear in several records, so count the first kind of record that has any.
         fails = next((n for s in ("ERR", "MODE", "MSG") if (n := len(self.while_armed("failsafe", s)))), 0)
-        out += [M("warnings", "Recorded warnings", warn if known else None, "", "ERR, EV, MODE, GPS",
-                  "Warnings the autopilot itself recorded.", 0),
+        out += [M("warnings", "Recorded errors, failsafes and GPS losses", warn if known else None, "", "ERR, EV, MODE, GPS, MSG",
+                  "Other text messages, even those marked as warnings, are in the timeline but not counted here." if known else "", 0),
                 M("failsafes", "Failsafe events", fails if known else None, "", "ERR, MODE, MSG", "While armed." if known else "", 0)]
         return out
 
@@ -635,7 +645,7 @@ class Flight:
         t, q = self.value("batt_mah")
         used = float(q.max() - q[0]) if len(q) else None
         cap = self.param("BATT_CAPACITY")
-        note = no_i if used is None else f"Configured capacity is {cap:.0f} mAh (BATT_CAPACITY)." if cap else ""
+        note = (NO_CHARGE if has_i else no_i) if used is None else f"Configured capacity is {cap:.0f} mAh (BATT_CAPACITY)." if cap else ""
         out.append(M("mah", "Battery capacity used", used, "mAh", "BAT.CurrTot", note, 0))
         t, e = self.value("batt_wh")
         if len(e):
@@ -647,11 +657,12 @@ class Flight:
         out.append(self._peak("max_temp", "Maximum battery temperature", "batt_temp", np.argmax))
         cells = [c for k, c in self.channels.items() if k.startswith("cell_")]
         if len(cells) > 1:
-            n = min(len(c["v"]) for c in cells)
-            spread = np.ptp(np.array([c["v"][:n] for c in cells]), axis=0)
+            t = max((c["t"] for c in cells), key=len)  # a cell can lack values, so pair the cells by time
+            v = np.array([nearest(c["t"], c["v"], t, 0.01) for c in cells])
+            spread = np.fmax.reduce(v) - np.fmin.reduce(v)
             k = spread.argmax()
             out.append(M("cell_spread", "Largest cell difference", spread[k] * 1000, "mV", "BCL",
-                         f"Highest minus lowest of {len(cells)} cells, at {clock(cells[0]['t'][k])}.", 0))
+                         f"Highest minus lowest of {len(cells)} cells, at {clock(t[k])}.", 0))
         else:
             out.append(M("cell_spread", "Largest cell difference", None, "mV", "BCL", "Individual cell voltages were not logged."))
         return out
@@ -672,7 +683,7 @@ class Flight:
                 out.append(self.metric(f"clip{sfx}", f"Clipping, {imu}", self.clips(f"clip{sfx}")[0], "",
                                        self.channels[f"clip{sfx}"]["source"], "Times the accelerometer hit its limit.", 0))
         if not out:
-            out.append(self.metric("vibe", "Vibration", None, "m/s²", "VIBE", "This log has no vibration records (VIBE)."))
+            out.append(self.metric("vibe", "Vibration", None, "m/s²", "VIBE", "This log has no vibration records."))
         return out
 
     def clips(self, name):
@@ -706,16 +717,16 @@ class Flight:
                           "detail": f"{len(times):,} records" + ("" if ok else f", covering {share:.0%} of the {'armed time' if self.armed else 'log'}")})
 
         ch = lambda n: self.channels[n]["t"] if n in self.channels else np.array([])
-        item("attitude", "Attitude", ["ATT"], "No ATT records.")
+        item("attitude", "Attitude", ["ATT"], "No attitude records.")
         item("gps", "GPS position", ["GPS"], "No 3D GPS fix in this log.", self.gps["t"][self.fix] if self.gps is not None else np.array([]))
         item("altitude", "Altitude", [], "No altitude records.", ch("alt"))
         item("voltage", "Battery voltage", [], self.battery_note, ch("batt_volt"))
         item("current", "Battery current", [], "No current sensor data.", ch("batt_curr"))
         item("board", "Board voltage", [], "The board did not log its supply voltage.", ch("board_volt"))
-        item("vibration", "Vibration", ["VIBE", "PX4V"], "No VIBE records.")
+        item("vibration", "Vibration", ["VIBE", "PX4V"], "No vibration records.")
         item("imu", "Accelerometer and gyro", ["IMU"], "No IMU records.")
-        item("motors", "Motor outputs", ["RCOU", "MOT"], "No RCOU records.")
-        item("ekf", "Position estimator (EKF)", ["XKF1", "NKF1", "EKF1"], "No EKF records.")
+        item("motors", "Motor outputs", ["RCOU", "MOT"], "No motor output records that this version can read.")
+        item("ekf", "Position estimator (EKF)", ["XKF1", "NKF1", "EKF1"], "No estimator records.")
         for key, label, got, why in (("arming", "Arming state", self.armed is not None, "Arming was not recorded."),
                                      ("modes", "Flight modes", bool(self.modes), "No mode records."),
                                      ("params", "Parameters", bool(self.params), "No parameters in this log.")):
@@ -781,6 +792,7 @@ class Flight:
         return out
 
 
+NO_CHARGE = "The log has the current but no record of the charge used."
 VIBE_VEHICLES = ("Multicopter", "Helicopter", "VTOL", "Fixed-wing")
 LIMITATIONS = [
     "This is a diagnostic aid, not an airworthiness or safety certification.",
@@ -796,6 +808,11 @@ def relabel(x, origin: dict[str, str], key=None):
         return {k: v if k in ("parameters", "message_counts") else relabel(v, origin, k) for k, v in x.items()}
     if isinstance(x, list):
         return [relabel(v, origin, key) for v in x]
+    if isinstance(x, str) and key == "source":
+        # A name that has no counterpart in the uploaded file is dropped, so that nobody looks for it there.
+        parts = [(p, BARE.fullmatch(p)) for p in re.split(r", | / | to ", x)]
+        name = lambda m: origin.get(f"{m[1]}.{m[3]}" if m[3] else m[1])
+        x = ", ".join(dict.fromkeys(name(m) + (m[2] or "") if m else p for p, m in parts if not m or name(m)))
     if isinstance(x, str) and key in ("source", "technical", "note", "missing", "simple", "detail", "text", "output"):
         return RECORD.sub(lambda m: origin.get(m[1] + "." + m[3], origin.get(m[1], m[1]) + "." + m[3]) + (m[2] or ""), x)
     return x
@@ -846,7 +863,7 @@ def analyse(log: Log) -> tuple[dict, dict]:
         "limitations": LIMITATIONS,
     }
     if log.origin:
-        result = relabel(result, log.origin)
+        result = relabel(result, {"MSG": "STATUSTEXT" if log.lossy else "logged message"} | log.origin)
     return result, {n: (c["t"], c["v"]) for n, c in f.channels.items()}
 
 

@@ -302,3 +302,77 @@ def test_failsafe_count_with_an_unrelated_error(edited):
     r = edited(extra=[("MODE", 30, 6, 6, 3), ("ERR", 40, 24, 0)])
     assert status(r, "EVT-002") == "warning" and value(r, "failsafes") == 1
     assert next(e for e in r["events"] if e["source"] == "ERR")["detail"] == "Core 0"
+
+
+# --- second review ----------------------------------------------------------------------------
+
+
+def orgn(t, lat):
+    return "ORGN", t, 1, lat, 149.0, 500.0
+
+
+def test_distance_is_measured_from_the_home_of_the_flight(edited, monkeypatch):
+    """PX4 moves home to the landing place after it disarms. Disarm is at 55 s, and the flight is 52 m long."""
+    import make_log
+    monkeypatch.setitem(make_log.FORMATS, "ORGN", (142, "QBLLf", "TimeUS,Type,Lat,Lng,Alt"))
+    r = edited(extra=[orgn(5, -35.0), orgn(55.4, -35.01)])
+    assert r["track"]["home"]["lat"] == -35.0 and value(r, "max_distance") == pytest.approx(52, abs=2)
+    r = edited(extra=[orgn(55.4, -35.01)])  # no home from the flight itself
+    assert "first 3D fix" in next(m for m in r["overview"] if m["key"] == "max_distance")["note"]
+    assert value(r, "max_distance") == pytest.approx(52, abs=2)
+    # A second flight from another place must not change the distance of the first.
+    r = edited(extra=[orgn(5, -35.0), ("EV", 57, 10), orgn(57, -35.01), ("EV", 59, 11)])
+    assert value(r, "max_distance") == pytest.approx(52, abs=2)
+
+
+def test_current_without_a_charge_record(edited):
+    r = edited(lambda n, t, v: [*v[:5], float("nan"), v[6]] if n == "BAT" else v)
+    note = next(m for m in r["overview"] if m["key"] == "mah")["note"]
+    assert value(r, "max_current") > 20 and status(r, "BAT-002") == "insufficient_data"
+    assert finding(r, "BAT-002")["simple"] == note == "The log has the current but no record of the charge used."
+
+
+def test_flight_data_that_stops_is_a_log_problem(edited):
+    r = edited(drop({"ATT"}, lambda t: t > 12))  # everything else goes on
+    assert status(r, "LOG-001") == "warning" and "attitude" in finding(r, "LOG-001")["evidence"][0]["text"]
+
+
+def test_resistance_pairs_voltage_and_current_by_time(edited):
+    r = edited(setting(("BAT", 4), float("nan"), lambda t: t < 12))
+    assert finding(r, "BAT-003")["evidence"][0]["text"].startswith("Estimated 20 m")
+
+
+def test_gps_quality_with_unknown_hdop(edited, monkeypatch):
+    import make_log
+    type_id, fmt, cols = make_log.FORMATS["GPS"]
+    monkeypatch.setitem(make_log.FORMATS, "GPS", (type_id, fmt.replace("c", "f"), cols))
+    r = edited(lambda n, t, v: [*v[:5], 4 if 50 < t < 51 else 16, float("nan") if t < 9 else 0.8, *v[7:]] if n == "GPS" else v)
+    assert finding(r, "GPS-002")["evidence"][1]["t"] == pytest.approx(51.2, abs=0.2)  # when the satellites were few
+
+
+def test_missing_data_note_names_the_channel_that_stops(edited):
+    second = [("VIBE", t, 1, 8.0, 8.0, 6.0, 0) for t in np.arange(0, 20, 0.1)]
+    assert "VIBE[1].VibeX" in finding(edited(extra=second), "VIB-001")["missing"][0]
+
+
+def test_sources_are_named_as_in_the_uploaded_file():
+    from app.analysis import relabel
+    origin = {"IMU": "sensor_combined", "ATT": "vehicle_attitude", "GPS": "vehicle_gps_position", "MSG": "logged message",
+              "BAT.Volt": "battery_status.voltage_v", "BAT": "battery_status"}
+    for old, new in (("IMU[0]", "sensor_combined[0]"), ("IMU[0], ATT", "sensor_combined[0], vehicle_attitude"), ("MSG", "logged message"),
+                     ("ERR, EV, GPS", "vehicle_gps_position"), ("BAT[0].Volt", "battery_status.voltage_v[0]"), ("BAT.CurrTot", ""),
+                     ("rule GPS-002", "rule GPS-002"), ("limit", "limit")):
+        assert relabel({"source": old}, origin) == {"source": new}
+    assert relabel({"title": "GPS", "text": "No 3D GPS fix"}, origin) == {"title": "GPS", "text": "No 3D GPS fix"}
+
+
+def test_px4_errors_and_dropouts_are_counted(tmp_path):
+    import struct
+
+    from test_formats import make_ulog, message
+    path = make_ulog(tmp_path / "a", texts=[(10, 3, "an error"), (11, 4, "a warning")], tail=message("O", struct.pack("<H", 200)))
+    r, _ = analyse(parse(path))
+    m = next(m for m in r["overview"] if m["key"] == "warnings")
+    assert m["value"] == 1 and "errors" in m["label"] and "not counted" in m["note"]
+    f = finding(r, "LOG-001")
+    assert f["status"] == "information" and "0.20 s" in f["evidence"][0]["text"] and f["evidence"][0]["source"] == "dropout.duration"

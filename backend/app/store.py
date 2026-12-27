@@ -10,6 +10,10 @@ from pathlib import Path
 DATA = Path(os.environ.get("DATA_DIR", Path(__file__).parent.parent / "data")).resolve()
 RETENTION_DAYS = float(os.environ.get("RETENTION_DAYS", "30"))  # 0 keeps flights until they are deleted
 
+# Version 0.1 stored no incidents, EKF, motors, spectrum or waypoints.
+OUTDATED = ("An earlier version of FlightLens AI made this analysis. It did not look for incidents and did not analyse the EKF, "
+            "the motors or the frequencies. Upload the log again to get these checks.")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS flights (
     id          TEXT PRIMARY KEY,               -- unguessable; knowing it is what grants access
@@ -72,7 +76,9 @@ def set_status(id: str, status: str, error: str | None = None) -> None:
 
 
 def analysis(id: str) -> dict:
-    return json.loads((folder(id) / "analysis.json").read_text("utf-8"))
+    a = json.loads((folder(id) / "analysis.json").read_text("utf-8"))
+    # The missing parts stay missing: an empty list would say that the check was made and found nothing.
+    return a if "incidents" in a else {"outdated": OUTDATED} | a
 
 
 def delete(id: str) -> None:

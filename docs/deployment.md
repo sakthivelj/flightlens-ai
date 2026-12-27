@@ -35,3 +35,4 @@ The API reads the environment variables listed in [backend/.env.example](../back
 - Run one API process. The analysis queue and the upload limit live in its memory. Analyses that were waiting continue after a restart.
 - Each log is analysed in its own process with a time limit, and on Linux a memory limit.
 - To back up, copy the `data` volume. It holds the SQLite database and one folder per flight.
+- After an update, stored flights keep the results of the version that analysed them. Results from version 0.1 say which checks were not made. Upload the log again to get them.

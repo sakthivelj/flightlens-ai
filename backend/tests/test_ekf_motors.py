@@ -94,6 +94,34 @@ def test_ratios(cols, expected):
     assert status(copter(XKF4=cores(**{**base, **cols})), "EKF-001") == expected
 
 
+def test_ratio_too_large_for_the_record():
+    base = dict(SP=0.1, SH=0.1, SM=0.1, PI=0)
+    r, f = run(copter(XKF4=cores(SV=pulse(0.1, -250, 20, 4), **base)))
+    assert f["EKF-001"]["status"] == "critical" and "above 327" in f["EKF-001"]["evidence"][0]["text"]
+    assert "too large for the record" in next(m["note"] for m in r["ekf"] if m["key"] == "ekf_vel_max")
+
+
+@pytest.mark.parametrize("version, cols, expected, words", [
+    ("V4.5.7", "V", "critical", "velocity ratio alone was at least twice"), ("V3.6.12", "V", "warning", ""),
+    ("V3.5.7", "V", "warning", ""), ("V3.6.12", "VP", "critical", "In Copter 3.6 this triggers"), ("V3.5.7", "VP", "warning", ""),
+    ("V3.5.7", "VM", "critical", "In Copter 3.5 this triggers"), ("", "V", "warning", ""), ("", "VM", "critical", "version is unknown")])
+def test_failsafe_rule_of_each_version(version, cols, expected, words):
+    ratios = {f"S{c}": pulse(0.1, 1.8, 20, 6) if c in cols else 0.1 for c in "VPM"}
+    log = copter(XKF4=cores(SH=0.1, PI=0, **ratios))
+    log.messages = [(0.0, f"ArduCopter {version} (abcdef12)")]
+    if not version:
+        log.messages, log.identity = [], {"firmware": "ArduCopter", "vehicle": "Multicopter"}
+    f = run(log)[1]["EKF-001"]
+    assert f["status"] == expected and words in f["technical"]
+    assert version or "triggers" not in f["technical"]
+    log.params["FLOW_TYPE"] = 1  # with optical flow, a high velocity ratio alone does not trigger it
+    assert status(log, "EKF-001") == ("warning" if cols == "V" else expected)
+
+
+def test_no_position_or_velocity_is_not_normal():
+    assert status(copter(XKF4=cores(SV=0, SP=0, SH=0.1, SM=0.1, PI=0)), "EKF-001") == "insufficient_data"
+
+
 def test_only_a_copter_gets_the_copter_failsafe_rule():
     log = copter(XKF4=cores(SM=pulse(0.1, 1.5, 20, 5), SP=pulse(0.1, 1.5, 20, 5), PI=0))
     log.messages = [(0.0, "ArduPlane V4.5.7 (abcdef12)")]

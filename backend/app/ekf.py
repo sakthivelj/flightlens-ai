@@ -8,6 +8,7 @@ import re
 import numpy as np
 
 from . import analysis as A
+from .parsers.log import ekf_family
 
 R = None  # the rules module, see register()
 CHECKS: list[tuple] = []
@@ -31,6 +32,7 @@ FAULTS = ("attitude is not a number", "velocity is not a number", "bad compass X
 TIMEOUTS = ("position", "velocity", "height", "compass")  # bits 4 and 5 are also set when no such sensor is fitted
 MAX_CORES = 3
 HOLD = 1.0  # seconds; ArduPilot's own EKF check also waits one second
+TOP = 327.67  # the largest ratio that fits in ArduPilot's record
 
 
 def rule(*args, **kw):
@@ -101,6 +103,37 @@ def _rows(f, number: int):
     return tb
 
 
+def _version(f) -> tuple[int, int]:
+    m = re.match(r"[vV](\d+)\.(\d+)", f.version or "")
+    return (int(m[1]), int(m[2])) if m else (0, 0)
+
+
+def _smoothed(f, c) -> bool:
+    """PX4 1.16 and newer log a smoothed ratio that stops at 2, so it does not show each refusal."""
+    return f.log.origin.get(f"{f.ekf_family}4.{c}", "").endswith("smoothed)")
+
+
+def _why_absent(f, c) -> str:
+    """What is known about a ratio that is zero or missing in the whole log."""
+    if f.log.autopilot != "PX4":
+        return "zero or missing, so not used or not recorded"
+    if c == "SH" and _version(f) == (1, 11):
+        return "PX4 1.11 logs a wrong value here"
+    if c == "SM" and _flying(f, "MagF").any():
+        return "used only to estimate the magnetic field, not directly for the heading"
+    return "not used, always refused, or not recorded"
+
+
+def _flying(f, col):
+    """True where a flag of the core in use is set in flight. Without records it is empty."""
+    x = _in_use(f.ekf_status)
+    return x[col][A.inside(x["t"], f.window)] > 0 if x and col in x else np.zeros(0, bool)
+
+
+def _number(v) -> str:
+    return "above 327, too large for the record" if v == TOP else f"{v:.2f}"
+
+
 def _in_use(tb):
     return {c: v[tb["C"] == tb["P"]] for c, v in tb.items()} if tb else None
 
@@ -110,14 +143,15 @@ def _ratios(f, ranges=None):
     x = _in_use(f.ekf_status)
     if not x or not len(x["t"]):
         return np.array([]), {}
+    # ArduPilot writes 100 times the ratio as 16 bits. Above 327 most values turn negative, some come back as a small number.
+    x |= {c: np.where(x[c] < 0, TOP, np.asarray(x[c], float)) for c in (*RATIOS, "SMX", "SMY", "SMZ") if c in x}
     if "SM" not in x and "SMX" in x:
-        x["SM"] = np.max([np.asarray(x[c], float) for c in ("SMX", "SMY", "SMZ") if c in x], axis=0)
+        x["SM"] = np.max([x[c] for c in ("SMX", "SMY", "SMZ") if c in x], axis=0)
     keep = A.inside(x["t"], ranges) if ranges else np.ones(len(x["t"]), bool)
     out = {}
     for c in RATIOS:
         if c in x and np.any(x[c] > 0):
-            v = np.asarray(x[c], float)
-            out[c] = np.where(v >= 0, v, np.nan)[keep]  # huge ratios overflow the record and turn negative
+            out[c] = x[c][keep]
     return x["t"][keep], out
 
 
@@ -199,7 +233,7 @@ def channels(f) -> None:
 
 
 def charts(f) -> list[dict]:
-    limits = [(1.0, "Measurement refused above", "warning")]
+    limits = [(1.0, "Too large above" if any(_smoothed(f, c) for c in RATIOS) else "Measurement refused above", "warning")]
     if f.firmware == "ArduCopter" or f.vehicle == "VTOL":
         limits.append((f.param("FS_EKF_THRESH"), "Your EKF failsafe level", "information"))
     field = [(185, "Lowest value allowed for arming", "warning"), (875, "Highest value allowed for arming", "warning")]
@@ -227,16 +261,24 @@ def metrics(f) -> list[dict]:
     else:
         cores = np.unique(f.ekf_status["C"]) if f.ekf_status else []
         name = {"XKF": "EKF3", "NKF": "EKF2", "EKF": "EKF1"}[p] if f.log.autopilot == "ArduPilot" else "EKF"
+        if f.log.lossy and ekf_family(f.params) is None:  # a telemetry log has the same record for every EKF
+            name = "EKF"
         out = [M("ekf", "Position estimator", name, source=f"{p}1 to {p}4"),
-               M("ekf_cores", "Cores running", len(cores) or None, "", f"{p}4.C", "Each core is a separate estimate, so one can replace another.", 0)]
+               M("ekf_cores", "Cores running", None if f.log.lossy else len(cores) or None, "", f"{p}4.C",
+                 "A telemetry log does not say this." if f.log.lossy
+                 else "Each core is a separate estimate, so one can replace another.", 0)]
         for c, (channel, label) in RATIOS.items():
             m = f._peak(f"{channel}_max", f"Highest {label.lower()} test ratio", channel, np.argmax, 2)
             if channel not in f.channels:
-                m["note"] = "Zero or missing in the whole log, so the EKF did not use this measurement."
+                m["note"] = f"No value: {_why_absent(f, c)}."
             else:
                 t, v = f.value(channel, where)
                 if len(v) > 1:
-                    m["note"] += f" Median {np.median(v):.2f}. Above 1.0 for {_total(A.spans(t, v > 1)):.1f} s. Above 1.0 the EKF refuses the measurement."
+                    m["note"] += f" Median {np.median(v):.2f}. Above 1.0 for {_total(A.spans(t, v > 1)):.1f} s. "
+                    m["note"] += ("PX4 1.16 and newer smooth this value and stop at 2.0, so short refusals can be hidden." if _smoothed(f, c)
+                                  else "Above 1.0 the EKF refuses the measurement.")
+                    if v.max() == TOP:
+                        m["note"] += " The real peak was higher, too large for the record."
             out.append(m)
         switches, resets = _switches(f), _resets(f)
         out += [M("ekf_switches", "Core changes in flight", None if switches is None else len(switches), "", f"{p}4.PI",
@@ -346,7 +388,7 @@ def _interference(f, i) -> tuple[float, float] | None:
 
 
 @rule("EKF-001", "EKF test ratios", "ekf", ("XKF4.SV", "XKF4.SP", "XKF4.SH", "XKF4.SM"), "", HOLD, FAILSAFE_DOC, "ekf_ratios",
-      covers=("ekf_vel", "ekf_pos", "ekf_hgt", "ekf_mag"), firmware=("ArduPilot", "PX4"))
+      covers=("ekf_vel", "ekf_pos", "ekf_hgt", "ekf_mag"), version="1.1", firmware=("ArduPilot", "PX4"))
 def test_ratios(f):
     """Judges the core in use. Above 1, sensors and motion estimate disagree; it does not show which of them is wrong."""
     if f.ekf_family is None:
@@ -356,7 +398,11 @@ def test_ratios(f):
     if len(t) < 2 or not ratios:
         return R.insufficient("There are no EKF test ratios during the flight.", "XKF4 while flying")
     px4, p = f.log.autopilot == "PX4", f.ekf_family
-    limits = [("Measurement refused above", 1.0, "", "PX4: Using the ECL EKF, test ratios" if px4 else "ArduPilot source: getVariances",
+    smoothed = [RATIOS[c][1].lower() for c in ratios if _smoothed(f, c)]
+    note = (f" PX4 1.16 and newer smooth these values and stop at 2.0, so short refusals can be hidden: {', '.join(smoothed)}."
+            if smoothed else "")
+    limits = [("Too large above" if smoothed else "Measurement refused above", 1.0, "",
+               "PX4: Using the ECL EKF, test ratios" if px4 else "ArduPilot source: getVariances",
                "https://docs.px4.io/main/en/advanced_config/tuning_the_ecl_ekf" if px4 else OUTPUTS),
               ("Must last at least, out of every 2 s", HOLD, "s", R.OURS + "; ArduPilot's EKF failsafe also waits 1 s", None if px4 else FAILSAFE_DOC)]
     evidence, held, names, brief = [], [], [], []
@@ -366,11 +412,11 @@ def test_ratios(f):
         if bad:
             names.append(label.lower())
             held += bad
-            evidence.append((f"{label}: mostly above 1.0 for {_total(bad):.1f} s in total, highest {v[k]:.2f}", t[k], f"{p}4.{c}"))
+            evidence.append((f"{label}: mostly above 1.0 for {_total(bad):.1f} s in total, highest {_number(v[k])}", t[k], f"{p}4.{c}"))
         elif v[k] > 1:
-            brief.append((f"{label}: short peak of {v[k]:.2f}", t[k], f"{p}4.{c}"))
-    unused = [RATIOS[c][1].lower() for c in ("SV", "SP", "SH", "SM") if c not in ratios]
-    missing = [f"{n} test ratio (zero or missing, so the EKF did not use it)" for n in unused]
+            brief.append((f"{label}: short peak of {_number(v[k])}", t[k], f"{p}4.{c}"))
+    unused = {RATIOS[c][1].lower(): _why_absent(f, c) for c in ("SV", "SP", "SH", "SM") if c not in ratios}
+    missing = [f"{n} test ratio ({why})" for n, why in unused.items()]
     check = {"velocity": "Check GPS quality and vibration at the times shown.", "position": "Check GPS quality and vibration at the times shown.",
              "height": "Check the barometer for airflow and sunlight, and check vibration.",
              "compass": "Calibrate the compass away from metal, and move it away from power wires.",
@@ -378,28 +424,63 @@ def test_ratios(f):
     level = f.param("FS_EKF_THRESH") or 0
     if f.firmware == "ArduCopter" and level > 0:
         at = lambda c, x: ratios[c] >= x if c in ratios else np.zeros(len(t), bool)
-        score = at("SM", level).astype(int) + at("SV", level) + at("SV", 2 * level)
-        both = A.spans(t, (score >= 2) | (at("SP", level) & (score >= 1)), HOLD)
+        # ekf_check.cpp: compass and velocity up to 3.5, any two of three from 3.6. From 4.0 also velocity alone at twice the
+        # level, unless a healthy optical flow sensor is fitted. For an unknown version take what all of them have in common.
+        version = _version(f)
+        pair = at("SM", level) & at("SV", level)
+        if version >= (3, 6):
+            pair |= at("SP", level) & (at("SM", level) | at("SV", level))
+        alone = at("SV", 2 * level) if version >= (4, 0) and not (f.param("FLOW_TYPE", "FLOW_ENABLE") or 0) else pair
+        both = A.spans(t, pair | alone, HOLD)
         if both:
+            during = A.inside(t, both)
+            over = [c for c in ("SV", "SP", "SM") if (at(c, level) & during).any()]
+            told = {e[2] for e in evidence + brief}
+            evidence += [(f"{RATIOS[c][1]}: highest {_number(np.nanmax(ratios[c][during]))}, above your failsafe level",
+                          t[during][np.nanargmax(ratios[c][during])], f"{p}4.{c}") for c in over if f"{p}4.{c}" not in told]
+            what = (f"At least two of position, velocity and compass were above your failsafe level of {level:g}" if (pair & during).any()
+                    else f"The velocity ratio alone was at least twice your failsafe level of {level:g}")
+            if (pair & during).any() and (alone & ~pair & during).any():
+                what += ", or velocity alone was at least twice that level,"
             return R.Result(
                 "critical", "The position estimate was not trustworthy for part of the flight. The vehicle could have drifted or flown away.",
-                f"At least two of position, velocity and compass were above your failsafe level of {level:g} for {_total(both):.1f} s. This is the "
-                "combination that triggers the Copter EKF failsafe. The autopilot filters the values first, so its own timing can differ.",
-                "high", evidence + brief or [(f"Two ratios above {level:g}", both[0][0], f"{p}4")],
+                f"{what} for {_total(both):.1f} s. "
+                + (f"In Copter {version[0]}.{version[1]} this triggers the EKF failsafe. The autopilot may filter the values first, "
+                   "so its own timing can differ." if version > (0, 0)
+                   else "The firmware version is unknown, so it is not known how its EKF failsafe reacts."),
+                "high", evidence + brief,
                 limits + [("EKF failsafe level", level, "", f"FS_EKF_THRESH, {R.YOURS}", FAILSAFE_DOC)], R._merge(held + both)[:200],
                 list(dict.fromkeys(check[n] for n in names)) or [check["position"], check["compass"]], missing)
+    dead = _flying(f, "Dead")
+    drift = A.spans(t, dead, HOLD) if len(dead) else []
+    drifting = [(f"PX4 estimated its position without any accepted aid for {_total(drift):.1f} s", a, f"{p}4.Dead") for a, _ in drift[:1]]
     if held:
         return R.Result(
             "warning", f"The autopilot did not trust these measurements for part of the flight: {', '.join(names)}. Its position or heading may have been wrong.",
             "Test ratio above 1.0 on the core in use: " + ", ".join(names) + ". The difference between measured and predicted value was larger than the "
-            "gate allows. The sensor, the prediction (for example from vibration) or a wrong heading can each be the reason.",
-            "high", evidence + brief, limits, R._merge(held)[:200], list(dict.fromkeys(check[n] for n in names)), missing)
+            "gate allows. The sensor, the prediction (for example from vibration) or a wrong heading can each be the reason." + note,
+            "high", evidence + brief + drifting, limits, R._merge(held)[:200], list(dict.fromkeys(check[n] for n in names)), missing)
+    # PX4 leaves out a ratio while it does not use the measurement, also when it keeps refusing it.
+    lost = [n for n in ("velocity", "position") if n in unused]
+    lost = lost if len(lost) == 2 else []
+    if f.log.autopilot == "PX4" and "compass" in unused and f.param("SYS_HAS_MAG") != 0 and f.param("EKF2_MAG_TYPE") != 5 \
+            and not _flying(f, "MagF").any():
+        lost.append("compass")
+    if lost:
+        res = R.insufficient(f"Nothing in this log shows whether the estimator could use: {', '.join(lost)}.", *missing)
+        res.evidence = drifting + brief
+        return res
+    if drift:
+        return R.Result("information", "For part of the flight the estimator had no measurement of position or speed that it accepted.",
+                        "It then relies on the motion sensors alone, and the position can drift." + note, "high", drifting + brief, limits,
+                        drift[:200], missing=missing)
     if brief:
         return R.Result("information", "The sensors disagreed for a moment, but not for long. The estimator is built to ride through this.",
-                        f"Test ratios that peaked above 1.0: {len(brief)}. None stayed there for {HOLD:g} s out of 2 s.", "high", brief, limits, missing=missing)
+                        f"Test ratios that peaked above 1.0: {len(brief)}. None stayed there for {HOLD:g} s out of 2 s.{note}", "high",
+                        brief, limits, missing=missing)
     top = max(ratios, key=lambda c: np.nanmax(ratios[c]))
     k = int(np.nanargmax(ratios[top]))
-    note = f" The EKF did not use: {', '.join(unused)}." if unused else ""
+    note = "".join(f" No {n} ratio: {why}." for n, why in unused.items()) + note
     return R.Result("normal", "The position estimator agreed with the sensors it used.",
                     f"Highest test ratio {ratios[top][k]:.2f} ({RATIOS[top][1].lower()}), limit 1.0.{note}", "high",
                     [(f"Highest: {RATIOS[top][1].lower()} {ratios[top][k]:.2f}", t[k], f"{p}4.{top}")], limits, missing=missing)

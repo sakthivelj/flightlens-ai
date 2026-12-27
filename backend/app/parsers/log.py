@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 Table = dict[str, np.ndarray]
+# Ends the source name of an EKF test ratio that PX4 smoothed and capped before logging it, for certain or possibly.
+SMOOTHED, MAYBE_SMOOTHED = " (smoothed)", " (may be smoothed)"
 # MAV_TYPE of the MAVLink standard, which PX4 also logs
 VEHICLE_TYPES = {**dict.fromkeys((2, 13, 14, 15, 29, 35), "Multicopter"), **dict.fromkeys((3, 4), "Helicopter"), 1: "Fixed-wing",
                  10: "Rover", 12: "Underwater ROV", **dict.fromkeys(range(19, 26), "VTOL")}
@@ -103,6 +105,24 @@ def degrees_from_quaternion(w, x, y, z):
     return (np.degrees(np.arctan2(2 * (w * x + y * z), n - 2 * (x * x + y * y))),
             np.degrees(np.arcsin(np.clip(2 * (w * y - z * x) / n, -1, 1))),
             np.degrees(np.arctan2(2 * (w * z + x * y), n - 2 * (y * y + z * z))) % 360)
+
+
+def temperature(v, warnings, scale=1.0):
+    """Battery temperatures in °C. Zero means unknown. Some drivers log another scale, which gives impossible values."""
+    v = np.asarray(v, float) * scale
+    bad = np.isfinite(v) & ((v < -60) | (v > 200))
+    text = "The log holds battery temperatures that are impossible, so they were left out."
+    if bad.any() and text not in warnings:
+        warnings.append(text)
+    return np.where(bad | (v == 0), np.nan, v)
+
+
+def ekf_family(params) -> str | None:
+    """Record prefix of the estimator that the settings name, or None when they do not tell. For telemetry of ArduPilot."""
+    if (kind := params.get("AHRS_EKF_TYPE")) is not None:
+        return {1: "EKF", 2: "NKF", 3: "XKF"}.get(kind)
+    found = [p for p, prefix in (("EKF", "EKF_"), ("NKF", "EK2_"), ("XKF", "EK3_")) if any(n.startswith(prefix) for n in params)]
+    return found[0] if len(found) == 1 else None
 
 
 def changes(v):

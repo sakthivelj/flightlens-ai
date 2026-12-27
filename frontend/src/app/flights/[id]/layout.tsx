@@ -131,7 +131,7 @@ function Dashboard({ flight, children }: { flight: Flight; children: React.React
       <div className="sticky top-0 z-30 border-b bg-card">
         {source.simulated && (
           <p className="flex items-center gap-2 bg-[#fbb315] px-4 py-1.5 font-bold text-[#201500]">
-            <FlaskConical className="size-4 shrink-0" aria-hidden />Simulated flight (SITL). No real aircraft produced this data.
+            <FlaskConical className="size-4 shrink-0" aria-hidden />Simulated flight. No real aircraft produced this data.
           </p>
         )}
         <FlightStrip />

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .analysis import ENOUGH, VIBE_VEHICLES, Flight, between, clock, covered, distance_m, inside, spans
+from .analysis import ENOUGH, NO_CHARGE, VIBE_VEHICLES, Flight, between, clock, covered, distance_m, inside, nearest, spans
 from .incidents import IDLE
 from .ardupilot import FAILSAFE_REASONS, FAILSAFES, SEVERE, SUBSYSTEMS, error_text
 
@@ -104,10 +104,11 @@ def evaluate(f: Flight) -> list[dict]:
 
 def _with_enough_data(f: Flight, r: Rule, res: Result) -> Result:
     """Records that stop halfway cannot show that the whole flight was fine."""
-    share = min((covered(f.channels[c]["t"], f.window) for c in r.covers if c in f.channels), default=1.0)
+    share, source = min(((covered(f.channels[c]["t"], f.window), f.channels[c]["source"]) for c in r.covers if c in f.channels),
+                        default=(1.0, ""))
     if share >= ENOUGH or res.status == "insufficient_data":
         return res
-    gap = f"{r.requires[0]} for the whole flight (recorded for {share:.0%} of it)"
+    gap = f"{source} for the whole flight (recorded for {share:.0%} of it)"
     if res.status == "normal":
         return insufficient(f"Nothing wrong was found, but the records cover only {share:.0%} of the flight.", gap)
     res.missing.append(gap)
@@ -329,9 +330,11 @@ def _low_voltage(f: Flight, number: int) -> Result:
 
 
 @rule("BAT-002", "Battery capacity used", "battery", ("BAT.CurrTot", "BATT_CAPACITY"), "mAh", 0.0, BATT_DOC, "battery_used",
-      version="1.1", covers=("batt_mah",))
+      version="1.2", covers=("batt_mah",))
 def capacity(f: Flight) -> Result:
     """Only as good as the current sensor calibration and the BATT_CAPACITY setting."""
+    if "batt_mah" not in f.channels and "batt_curr" in f.channels:
+        return insufficient(NO_CHARGE, "the charge used")
     if "batt_mah" not in f.channels:
         return insufficient("This log has no current sensor data, so the capacity used is unknown." if "batt_volt" in f.channels
                             else f.battery_note, "BAT.Curr / BAT.CurrTot")
@@ -362,16 +365,16 @@ def capacity(f: Flight) -> Result:
 
 
 @rule("BAT-003", "Battery internal resistance", "battery", ("BAT.Volt", "BAT.Curr"), "mΩ", 0.0, BATT_DOC, "battery_voltage",
-      firmware=("ArduPilot", "PX4"))
+      version="1.1", firmware=("ArduPilot", "PX4"))
 def resistance(f: Flight) -> Result:
     """Includes wiring and connectors. There is no universal limit, so the value is reported, not judged."""
     if "batt_curr" not in f.channels:
         return insufficient("Resistance needs both voltage and current, and this log has no current data." if "batt_volt" in f.channels
                             else f.battery_note, "BAT.Curr")
-    t, v = f.value("batt_volt", f.window)
-    _, i = f.value("batt_curr", f.window)
-    n = min(len(v), len(i))
-    t, v, i = t[:n], v[:n], i[:n]
+    t, i = f.value("batt_curr", f.window)
+    v = nearest(*f.value("batt_volt"), t, 0.01)  # by time: either value can be unknown in some records
+    ok = np.isfinite(v)
+    t, v, i, n = t[ok], v[ok], i[ok], int(ok.sum())
     lo, hi = np.percentile(i, [5, 95]) if n else (0, 0)
     if n < 50 or hi - lo < max(3.0, 0.3 * float(i.mean())):
         return insufficient("The load did not change enough during this flight to estimate battery resistance.",
@@ -418,7 +421,7 @@ def board_voltage(f: Flight) -> Result:
                       "Check whether servos or other devices share the flight controller's supply. Give them their own regulator."])
 
 
-@rule("PWR-002", "How the log ends", "power", ("EV or ARM", "altitude"), "", 0.0, LOG_DOC, "altitude", version="1.1", any_length=True,
+@rule("PWR-002", "How the log ends", "power", ("EV or ARM", "altitude"), "", 0.0, LOG_DOC, "altitude", version="1.2", any_length=True,
       firmware=("ArduPilot", "PX4"))
 def log_end(f: Flight) -> Result:
     """A log that stops while armed is a fact. Why it stopped cannot be known from the log alone."""
@@ -483,18 +486,18 @@ def gps_fix(f: Flight) -> Result:
                   "high", thresholds=limits)
 
 
-@rule("GPS-002", "GPS quality", "gps", ("GPS.HDop", "GPS.NSats"), "", 5.0, LOG_DOC, "gps_hdop", version="1.1", covers=("gps_hdop",))
+@rule("GPS-002", "GPS quality", "gps", ("GPS.HDop", "GPS.NSats"), "", 5.0, LOG_DOC, "gps_hdop", version="1.2", covers=("gps_hdop",))
 def gps_quality(f: Flight) -> Result:
     """Poor geometry does not prove interference or spoofing, and this rule never claims either."""
     t, h = f.value("gps_hdop", f.window)
-    _, n = f.value("gps_sats", f.window)
+    tn, n = f.value("gps_sats", f.window)
     if not len(h) or not f.fix.any():
         return insufficient("There is no usable GPS quality data during the flight.", "GPS.HDop")
     poor = spans(t, h > 2.0, 5.0)
     k = h.argmax()
     evidence = [(f"HDOP median {np.median(h):.2f}, highest {h[k]:.2f}", t[k], "GPS.HDop")]
     if len(n):
-        evidence.append((f"Satellites median {np.median(n):.0f}, lowest {n.min():.0f}", t[n.argmin()], "GPS.NSats"))
+        evidence.append((f"Satellites median {np.median(n):.0f}, lowest {n.min():.0f}", tn[n.argmin()], "GPS.NSats"))
     limits = [("HDOP: position may be poor above", 2.0, "", "ArduPilot: Diagnosing problems using logs", LOG_DOC),
               ("Satellites: low below", 12, "", "ArduPilot: Diagnosing problems using logs", LOG_DOC),
               ("Must last at least", 5, "s", OURS, None)]
@@ -502,7 +505,7 @@ def gps_quality(f: Flight) -> Result:
         return Result("warning", "GPS accuracy was poor for part of the flight. Position hold and return-to-home may drift.",
                       f"HDOP was above 2.0 for {_total(poor):.0f} s.", "high", evidence, limits, poor,
                       ["Wait for more satellites before takeoff.", "Move the GPS away from video transmitters, cameras and USB 3 devices."])
-    few = spans(t, n < 12, 5.0) if len(n) == len(t) else []
+    few = spans(tn, n < 12, 5.0)
     if few:
         return Result("information", "Fewer satellites were in use than recommended, but the reported accuracy stayed acceptable.",
                       f"Below 12 satellites for {_total(few):.0f} s with HDOP at or below 2.0.", "medium", evidence, limits)
@@ -551,7 +554,7 @@ def _records_events(f: Flight) -> bool:
     return any(f.log.get(n) for n in ("MODE", "EV", "ERR"))
 
 
-@rule("EVT-001", "Crash or loss of control", "flight", ("ERR", "EV"), "", 0.0, "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/crash_check.cpp", "altitude", version="1.1", any_length=True)
+@rule("EVT-001", "Crash or loss of control", "flight", ("ERR", "EV"), "", 0.0, "https://github.com/ArduPilot/ardupilot/blob/master/ArduCopter/crash_check.cpp", "altitude", version="1.2", any_length=True)
 def crash(f: Flight) -> Result:
     """Reports what the autopilot detected. A crash that it did not detect will not appear here."""
     if not _records_events(f):
@@ -573,7 +576,7 @@ def crash(f: Flight) -> Result:
                               "Review the ten seconds before the event in the altitude, roll and pitch graphs."])
 
 
-@rule("EVT-002", "Failsafes", "failsafe", ("ERR", "MODE.Rsn", "MSG"), "", 0.0, LOG_DOC, "altitude", version="1.1", any_length=True)
+@rule("EVT-002", "Failsafes", "failsafe", ("ERR", "MODE.Rsn", "MSG"), "", 0.0, LOG_DOC, "altitude", version="1.2", any_length=True)
 def failsafes(f: Flight) -> Result:
     """Counts failsafes recorded while armed. Bench tests while disarmed are left out."""
     if not _records_events(f):
@@ -605,7 +608,7 @@ def failsafes(f: Flight) -> Result:
                   or ["Find out why the failsafe triggered before the next flight."])
 
 
-@rule("EVT-003", "Errors recorded by the autopilot", "sensors", ("ERR",), "", 0.0, LOG_DOC, None, version="1.1", any_length=True)
+@rule("EVT-003", "Errors recorded by the autopilot", "sensors", ("ERR",), "", 0.0, LOG_DOC, None, version="1.2", any_length=True)
 def errors(f: Flight) -> Result:
     """Sensor, estimator and system errors other than failsafes and crashes."""
     if not _records_events(f):
@@ -626,7 +629,7 @@ def errors(f: Flight) -> Result:
                   inspection=[f"Check the {n.lower()} and what happened just before the error." for n in names[:4]])
 
 
-@rule("LOG-001", "Log quality", "log", ("file",), "", 0.0, WIKI + "common-logs.html", None, needs_flight=False,
+@rule("LOG-001", "Log quality", "log", ("file",), "", 0.0, WIKI + "common-logs.html", None, needs_flight=False, version="1.1",
       firmware=("ArduPilot", "PX4", "other"))
 def log_quality(f: Flight) -> Result:
     """Damaged parts are skipped, so results cover only the readable part."""
@@ -643,19 +646,29 @@ def log_quality(f: Flight) -> Result:
     drops = log.get("DSF", "Dp")
     if drops is not None and drops["Dp"].max() > 0:
         evidence.append((f"The autopilot dropped {int(drops['Dp'].max()):,} records because the card was too slow", None, "DSF.Dp"))
+    if lost := log.get("DROP", "Ms"):
+        evidence.append((f"PX4 could not write part of the log. Dropouts: {len(lost['t']):,}, {lost['Ms'].sum() / 1000:.2f} s in total",
+                         None, "DROP.Ms"))
+    # Battery or status records can go on after the flight data has stopped, so look at that on its own.
+    stopped = [(f"The {what} records cover only {share:.0%} of the armed time", None, n) for n, what in
+               (("ATT", "attitude"), ("IMU", "accelerometer and gyro"))
+               if f.armed and (tb := log.get(n)) and (share := covered(tb["t"], f.armed)) < ENOUGH]
+    evidence += stopped
     if log.lossy and (evidence or log.bad_bytes):
         return Result("information", "Parts of the telemetry are missing. Results cover only what the ground station received.",
                       "Gaps in telemetry usually mean a weak radio link. They are not a fault of the vehicle.", "high", evidence,
                       [("Gap longer than", 2, "s", OURS, None)], armed_gaps,
                       ["Use the log from the flight controller for a full check."])
-    if log.bad_bytes or log.dropped_rows or armed_gaps:
+    if log.bad_bytes or log.dropped_rows or armed_gaps or stopped:
         return Result("warning", "Parts of this log are damaged or missing. Results cover only what could be read.",
                       f"{len(evidence)} data quality problems found.", "high", evidence, [("Gap longer than", 2, "s", OURS, None)],
                       armed_gaps, ["Download the log again. If the problem remains, check or replace the memory card."])
     if evidence:
-        return Result("information", "The log is readable, with small losses.", "Minor data loss only.", "high", evidence)
+        return Result("information", "The log is readable, but some records were lost.",
+                      "There is no gap longer than 2 s while armed.", "high", evidence)
     return Result("normal", "The telemetry has no gaps longer than 2 s while armed." if log.lossy
-                  else "The log file is readable, with no gaps while armed.", "No unreadable bytes, gaps or dropped records."
+                  else "The log file is readable, with no gaps longer than 2 s while armed.",
+                  "No unreadable bytes, long gaps or dropped records were found."
                   + (" The last record is cut off, which is common when power is removed." if log.truncated else ""), "high")
 
 

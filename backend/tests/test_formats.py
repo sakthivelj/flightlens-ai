@@ -43,7 +43,7 @@ def study(path):
 # --- made-up files ----------------------------------------------------------------------------
 
 STATUS = "uint64_t timestamp;uint16_t failure_detector_status;uint8_t arming_state;uint8_t nav_state;uint8_t system_type;"
-BATTERY = "uint64_t timestamp;float voltage_v;float current_a;float remaining;bool connected;"
+BATTERY = "uint64_t timestamp;float voltage_v;float current_a;float remaining;bool connected;float temperature;"
 IMU = "uint64_t timestamp;uint32_t[3] accel_clipping;float accel_vibration_metric;"
 
 
@@ -56,10 +56,11 @@ def info(key: str, data: bytes, kind="I") -> bytes:
 
 
 def make_ulog(path, seconds=40, failsafe=None, flight_flag=True, version=(1, 15), vibration=2.0, remaining=0.8, texts=(),
-              extra=b"", tail=b""):
+              extra=b"", tail=b"", detector=True, temperature=0.0):
     """Armed from 2 s to 5 s before the end. `failsafe` is the time it switches on, or None."""
     base = 1_000_000
     status = STATUS + ("bool failsafe;" if flight_flag else "")
+    status = status if detector else status.replace("uint16_t failure_detector_status;", "")
     out = b"ULog\x01\x12\x35\x01" + struct.pack("<Q", base) + extra
     out += info("uint32_t ver_sw_release", struct.pack("<I",
                                                        version[0] << 24 | version[1] << 16 | 255)) + info("char[3] sys_name",
@@ -73,15 +74,28 @@ def make_ulog(path, seconds=40, failsafe=None, flight_flag=True, version=(1, 15)
     for k in range(seconds * 5):
         t, us = k / 5, base + k * 200_000
         armed = 2 <= t < seconds - 5
-        row = struct.pack("<QHBBB", us, 0, 2 if armed else 1, 4, 2)
+        row = struct.pack("<Q", us) + bytes(2 * detector) + bytes([2 if armed else 1, 4, 2])
         out += message("D", struct.pack("<H", 0) + row + (bytes([failsafe is not None and armed and t >= failsafe])
                                                           if flight_flag else b""))
-        out += message("D", struct.pack("<H", 1) + struct.pack("<QfffB", us, 15.0, -1.0, remaining, 1))
+        out += message("D", struct.pack("<H", 1) + struct.pack("<QfffBf", us, 15.0, -1.0, remaining, 1, temperature))
         out += message("D", struct.pack("<H", 2) + struct.pack("<QIIIf", us, 0, 0, 0, vibration))
     for t, level, text in texts:
         out += message("L", bytes([48 + level]) + struct.pack("<Q", base + int(t * 1e6)) + text.encode())
     Path(path).write_bytes(out + tail)
     return path
+
+
+def topics(path, *wanted, **kw):
+    """A log with more topics: (name, fields, values for a time in seconds, records per second)."""
+    codes, extra, tail = {"uint64_t": "Q", "float": "f", "double": "d", "bool": "B", "uint8_t": "B", "uint32_t": "I"}, b"", b""
+    for n, (name, fields, row, rate) in enumerate(wanted, 10):
+        extra += message("F", f"{name}:uint64_t timestamp;{fields}".encode())
+        tail += message("A", struct.pack("<BH", 0, n) + name.encode())
+        kinds = [f.split()[0].split("[") for f in fields.strip(";").split(";")]
+        form = "<HQ" + "".join(codes[k[0]] * (int(k[1][:-1]) if len(k) > 1 else 1) for k in kinds)
+        for k in range(int(40 * rate)):
+            tail += message("D", struct.pack(form, n, 1_000_000 + int(k / rate * 1e6), *row(k / rate)))
+    return make_ulog(path, extra=extra, tail=tail, **kw)
 
 
 class Tlog:
@@ -275,6 +289,98 @@ def test_event_texts_are_never_downloaded(monkeypatch):
     assert any(t == "Takeoff detected" for _, t in parse(path).messages)
 
 
+NAN = float("nan")
+RATIOS = "float hdg_test_ratio;float vel_test_ratio;float pos_test_ratio;float hgt_test_ratio;"  # PX4 1.16 and newer
+AID = "float[2] test_ratio;bool innovation_rejected;bool fused;"
+
+
+def test_measurements_that_px4_keeps_refusing(tmp_path):
+    status = lambda *v: ("estimator_status", RATIOS, lambda t: v, 5)
+    aid = lambda name, *v: (f"estimator_aid_src_{name}", AID, lambda t: v, 10)
+    off = status(NAN, NAN, NAN, .1)
+    f = study(topics(tmp_path / "a", off, aid("gnss_pos", 2, 100, 1, 0), aid("mag", 4, 1, 1, 0)))[2]["EKF-001"]
+    assert f["status"] == "warning" and "position, compass" in f["simple"]
+    assert f["evidence"][0]["text"].endswith("highest 10.00") and "estimator_aid_src_gnss_pos" in f["evidence"][0]["source"]
+    f = study(topics(tmp_path / "a", off))[2]["EKF-001"]
+    assert f["status"] == "insufficient_data" and "velocity, position, compass" in f["simple"]
+    f = study(topics(tmp_path / "a", off, aid("gnss_pos", .1, .1, 0, 0)))[2]["EKF-001"]
+    assert f["status"] == "insufficient_data"  # good values that the EKF did not use
+    f = study(topics(tmp_path / "a", status(.1, .1, .1, .1), aid("gnss_pos", .04, .01, 0, 1)))[2]["EKF-001"]
+    assert f["status"] == "normal" and "smooth" in f["technical"] and "position" not in f["technical"].split("hidden:")[1]
+    f = study(topics(tmp_path / "a", status(.1, .8, .1, .1), aid("gnss_vel", 1.7, 0, 1, 0)))[2]["EKF-001"]
+    assert f["status"] == "warning" and "highest 1.30" in f["evidence"][0]["text"]  # the smoothed value hides it
+
+
+def test_time_without_any_position_aid(tmp_path):
+    flags = ("estimator_status_flags", "bool cs_inertial_dead_reckoning;", lambda t: (10 <= t < 15,), 2)
+    f = study(topics(tmp_path / "a", ("estimator_status", RATIOS, lambda t: (.1, .1, .1, .1), 5), flags))[2]["EKF-001"]
+    assert f["status"] == "information" and f["evidence"][0]["t"] == pytest.approx(10)
+
+
+@pytest.mark.parametrize("version, logged", [((1, 10), True), ((1, 11), False), ((1, 12), True)])
+def test_height_ratio_is_wrong_only_in_px4_1_11(tmp_path, version, logged):
+    old = RATIOS.replace("hdg", "mag")
+    log, r, _ = study(topics(tmp_path / "a", ("estimator_status", old, lambda t: (.1, .1, .1, .1), 5), version=version))
+    note = next(m["note"] for m in r["ekf"] if m["key"] == "ekf_hgt_max")
+    assert ("SH" in log.tables["XKF4"]) == logged and ("1.11 logs a wrong value" in note) != logged
+    tl = Tlog().flight()
+    tl.add(3, mav.MAVLink_autopilot_version_message(0, version[0] << 24 | version[1] << 16 | 255, 0, 0, 0, [0] * 8, [0] * 8, [0] * 8, 0, 0, 0))
+    for t in range(40):
+        tl.add(t + .5, mav.MAVLink_estimator_status_message(0, 0, .1, .1, .9, .1, 0, 0, 1, 1))
+    log = parse(tl.save(tmp_path / "b"))
+    assert ("SH" in log.tables["XKF4"]) == logged and "smoothed" not in log.origin["XKF4.SV"]
+
+
+def test_telemetry_of_an_unknown_px4_version_may_be_smoothed(tmp_path):
+    tl = Tlog().flight()
+    for t in range(40):
+        tl.add(t + .5, mav.MAVLink_estimator_status_message(0, 0, .1, .1, .1, .1, 0, 0, 1, 1))
+    f = study(tl.save(tmp_path / "a"))[2]["EKF-001"]
+    assert f["status"] == "normal" and "smooth" in f["technical"] and "may be smoothed" in f["evidence"][0]["source"]
+
+
+def test_failure_detector_in_its_own_topic(tmp_path):
+    flags = lambda first: ("failure_detector_status", f"bool {first};bool fd_alt;", lambda t: (20 <= t < 25, 0), 5)
+    for name, text in (("fd_roll", "roll angle"), ("fd_tilt", "tilt angle"), ("fd_rate", "rotation rate")):
+        f = study(topics(tmp_path / "a", flags(name), detector=False))[2]["PX4-FLT-001"]
+        assert f["status"] == "critical" and text in f["evidence"][0]["text"] and f["evidence"][0]["t"] == pytest.approx(20)
+    assert study(topics(tmp_path / "a", detector=False))[2]["PX4-FLT-001"]["status"] == "insufficient_data"
+
+
+def test_events_without_a_description(tmp_path):
+    event = lambda levels: ("event", "uint32_t id;uint8_t log_levels;uint8_t[2] arguments;", lambda t: (77, levels, 0, 0), .1)
+    text = [(10, 2, "Something broke\t"), (12, 6, "hello")]
+    log, r, f = study(topics(tmp_path / "a", event(0x22), texts=text))
+    assert f["PX4-ERR-001"]["status"] == "warning" and f["PX4-FS-001"]["status"] == "insufficient_data"
+    assert any("no usable description of 4" in w for w in log.warnings)
+    assert {"Something broke", "Event 77, level critical (no description in the log)"} <= {e["title"] for e in r["events"]}
+    log, _, f = study(topics(tmp_path / "a", event(0x66), texts=text[1:]))
+    assert f["PX4-ERR-001"]["status"] == f["PX4-FS-001"]["status"] == "normal" and len(log.warnings) == 1
+    assert study(topics(tmp_path / "a", event(0x60)))[2]["PX4-FS-001"]["status"] == "insufficient_data"  # severe for the ground station
+
+
+def test_damaged_event_descriptions(tmp_path):
+    data = bytearray(real("px4_wing_crash_v114.ulg").read_bytes())
+    data[data.index(b"\xfd7zXZ") + 5000] ^= 0xFF
+    (tmp_path / "a").write_bytes(data)
+    log, _, f = study(tmp_path / "a")
+    assert f["PX4-ERR-001"]["status"] == "warning" and any("no usable description" in w for w in log.warnings)
+
+
+def test_impossible_battery_temperature_is_unknown(tmp_path):
+    log = parse(make_ulog(tmp_path / "a", temperature=1850.0))
+    assert "Temp" not in log.tables["BAT"] and any("temperatures that are impossible" in w for w in log.warnings)
+    log = parse(make_ulog(tmp_path / "a", temperature=35.0))
+    assert log.tables["BAT"]["Temp"][0] == 35 and not log.warnings
+
+
+def test_invalid_global_position_is_unknown(tmp_path):
+    fields = "double lat;double lon;float alt;bool lat_lon_valid;bool alt_valid;"
+    log = parse(topics(tmp_path / "a", ("vehicle_global_position", fields, lambda t: (47, 8, 500, t < 30, t < 20), 5)))
+    x = log.tables["POS"]
+    assert np.isfinite(x["Lat"]).sum() == 150 and np.isfinite(x["Alt"]).sum() == 100
+
+
 def test_px4_names():
     assert [px4.custom_mode(n) for n in (0x00_03_0000, 0x04_04_0000, 0x05_04_0000, 0x00_06_0000)] == ["Position", "Mission",
                                                                                                       "Return", "Offboard"]
@@ -293,7 +399,7 @@ def test_values_match_pymavlink():
             "GPS_RAW_INT": ("GPS", {"Status": ("fix_type", 1), "Lat": ("lat", 1e-7), "Lng": ("lon", 1e-7), "HDop": ("eph", .01),
                                     "Spd": ("vel", .01)}),
             "SYS_STATUS": ("BAT", {"Volt": ("voltage_battery", .001)}),
-            "EKF_STATUS_REPORT": ("XKF4", {"SV": ("velocity_variance", 1)}),
+            "EKF_STATUS_REPORT": ("EKF4", {"SV": ("velocity_variance", 1)}),
             "VIBRATION": ("VIBE", {"VibeZ": ("vibration_z", 1), "Clip1": ("clipping_1", 1)}),
             "SERVO_OUTPUT_RAW": ("RCOU", {"C1": ("servo1_raw", 1)}), "GLOBAL_POSITION_INT": ("POS",
                                                                                              {"RelHomeAlt": ("relative_alt",
@@ -347,6 +453,53 @@ def test_telemetry_without_a_failsafe_is_not_called_normal(tmp_path):
     f = study(Tlog().flight().save(tmp_path / "a"))[2]
     assert {f[i]["status"] for i in ("PX4-FS-001", "PX4-FLT-001", "PX4-VIB-001", "PX4-BAT-001", "PX4-ERR-001",
                                      "PX4-LOG-001")} == {"insufficient_data"}
+
+
+@pytest.mark.parametrize("names, want", [(["EKF_VEL_GATE"], "EKF1"), (["EK2_ENABLE"], "EKF2"), (["EK3_ENABLE"], "EKF3"),
+                                         (["EK2_ENABLE", "EK3_ENABLE"], "EKF"), ([], "EKF")])
+def test_estimator_is_named_only_when_the_log_tells(tmp_path, names, want):
+    tl = Tlog().flight(autopilot=3, mode=0)
+    for t in range(40):
+        tl.add(t + .5, mav.MAVLink_ekf_status_report_message(831, .1, .1, .1, .1, 0))
+    for n in names:
+        tl.add(20, mav.MAVLink_param_value_message(n.encode(), 1, 9, 1, 0))
+    m = study(tl.save(tmp_path / "a"))[1]["ekf"]
+    assert m[0]["value"] == want and "EKF_STATUS_REPORT" in m[0]["source"] and m[1]["value"] is None
+
+
+def test_missions_are_not_mixed(tmp_path):
+    def upload(tl, t, count, lat, sent=None):
+        tl.add(t, mav.MAVLink_mission_count_message(1, 1, count), (255, 190))
+        for i in range(count if sent is None else sent):
+            tl.add(t + .01 + i / 100, mav.MAVLink_mission_item_int_message(1, 1, i, 3, 16, 0, 1, 0, 0, 0, 0, int(lat * 1e7) + i, 85000000, 9),
+                   (255, 190))
+    def route(tl):
+        log, r, _ = study(tl.save(tmp_path / "a"))
+        return [(w["seq"], int(w["lat"])) for w in r["track"]["waypoints"]], log.warnings
+    tl = Tlog()
+    upload(tl, -4, 7, 47)
+    upload(tl, -2, 3, 46)
+    tl.flight(autopilot=3, mode=3)
+    tl.add(41, mav.MAVLink_mission_count_message(255, 190, 3))  # the vehicle tells the number, but no items follow
+    assert route(tl)[0] == [(1, 46), (2, 46)]
+    upload(tl, 42, 4, 45)  # after landing, for the next flight
+    tl.add(43, mav.MAVLink_mission_clear_all_message(1, 1), (255, 190))
+    assert route(tl)[0] == [(1, 46), (2, 46)]
+    tl = Tlog()
+    upload(tl, -4, 7, 47, sent=4)
+    points, warnings = route(tl.flight(autopilot=3, mode=3))
+    assert len(points) == 3 and any("Only 4 of 7 mission items" in w for w in warnings)
+
+
+def test_second_battery_keeps_its_number(tmp_path):
+    tl = Tlog().flight(autopilot=3, mode=0)
+    for t in range(40):
+        tl.add(t + .5, mav.MAVLink_battery_status_message(1, 0, 0, 30000, [11000] + [65535] * 9, 500, 10, -1, 50))
+    for n, v in ((b"BATT_LOW_VOLT", 14), (b"BATT2_LOW_VOLT", 10)):
+        tl.add(20, mav.MAVLink_param_value_message(n, v, 9, 1, 0))
+    log, _, f = study(tl.save(tmp_path / "a"))
+    assert f["BAT-001"]["status"] == "normal" and set(log.tables["BAT"]["I"]) == {1}
+    assert "Temp" not in log.tables["BAT"] and any("temperatures that are impossible" in w for w in log.warnings)  # 300 °C
 
 
 def test_picks_the_vehicle_and_ignores_the_rest(tmp_path):

@@ -39,7 +39,7 @@ export default function FlightsPage() {
                     {f.vehicle && `, ${f.vehicle}`}
                     {f.duration_s !== null && `, ${fmtT(f.duration_s, 0)} logged`}
                   </p>
-                  {f.simulated && <p className="flex items-center gap-1.5 font-bold text-warning"><FlaskConical className="size-4" aria-hidden />Simulated flight (SITL)</p>}
+                  {f.simulated && <p className="flex items-center gap-1.5 font-bold text-warning"><FlaskConical className="size-4" aria-hidden />Simulated flight</p>}
                   <p className="text-muted-foreground">
                     {expired ? "Expired: no longer on the server." : f.expires_at && `Deleted automatically ${new Date(f.expires_at).toLocaleString()}`}
                   </p>

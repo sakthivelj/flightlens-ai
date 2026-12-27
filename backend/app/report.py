@@ -2,6 +2,7 @@
 import io
 import math
 from datetime import UTC, datetime
+from itertools import cycle
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -20,7 +21,8 @@ NAVY, CYAN, GREY, RULE = (colors.HexColor(c) for c in ("#0b1b33", "#0e7490", "#5
 STATUS = {"normal": ("NORMAL", "#15803d"), "information": ("INFORMATION", "#1d4ed8"), "warning": ("WARNING", "#b45309"),
           "critical": ("CRITICAL", "#b91c1c"), "insufficient_data": ("NOT ENOUGH DATA", "#64748b"),
           "unsupported": ("NOT SUPPORTED", "#64748b")}
-LINES = ["#0e7490", "#c2410c", "#6d28d9", "#15803d", "#be185d", "#a16207"]
+LINES = ["#0e7490", "#c2410c", "#6d28d9", "#15803d", "#be185d", "#a16207", "#1d4ed8", "#dc2626",
+         "#0f172a", "#7f9c1d", "#a78bfa", "#94a3b8"]
 WIDTH = A4[0] - 36 * mm - 12  # page margins and frame padding
 BODY = ParagraphStyle("body", fontName="Helvetica", fontSize=9, leading=12.5, textColor=NAVY)
 SMALL = ParagraphStyle("small", BODY, fontSize=7.5, leading=10, textColor=GREY)
@@ -33,7 +35,8 @@ CHARTS = ["altitude", "speed", "battery_voltage", "battery_current", "vibration"
 
 def P(text, style=BODY):
     """Paragraph from untrusted text: log messages must not be read as markup, and must fit the built-in fonts."""
-    text = str(text)[:1500].replace("\u03a9", "ohm").replace("\u2212", "-")
+    text = str(text)
+    text = (text if len(text) <= 1500 else text[:1500] + "...").replace("\u03a9", "ohm").replace("\u2212", "-")
     return Paragraph(escape(text).encode("cp1252", "replace").decode("cp1252"), style)
 
 
@@ -97,7 +100,7 @@ def _chart(spec, data, channels, duration):
         d.add(Line(left, sy(x["value"]), w - 4, sy(x["value"]), strokeColor=col, strokeWidth=0.7, strokeDashArray=[3, 2]))
         d.add(String(w - 6, sy(x["value"]) + 2, x["label"], fontSize=6, fillColor=col, textAnchor="end"))
     legend = []
-    for (n, (ts, vs)), col in zip(shown, LINES):
+    for (n, (ts, vs)), col in zip(shown, cycle(LINES)):
         run = []
         for t, v in zip(ts + [0], vs + [None]):  # None ends a run: gaps stay open
             if v is None:
@@ -135,9 +138,12 @@ def _path(track):
     return d
 
 
-def _incidents(items):
+def _incidents(a):
     """What happened, what came before it and what may explain it. Recorded and possible stay apart."""
     out = [P("Incidents", H2)]
+    if "outdated" in a:
+        return out + [P(a["outdated"])]
+    items = a["incidents"]
     if not items:
         return out + [P("No incident was detected. This does not prove that nothing happened.")]
     order = ("critical", "warning", "information")
@@ -148,18 +154,18 @@ def _incidents(items):
             _badge(x["status"]), P(f"{x['title']} at {clock(x['t'])}", H3), P(x["summary"]),
             P(("Recorded by the autopilot" if x["confirmed"] else "Found by analysis, not recorded by the autopilot")
               + f". Confidence that it happened: {x['confidence']}.", SMALL)]))
-        out += [P(f"Evidence: {line(e)}", SMALL) for e in x["evidence"][:6]]
+        out += [P(f"Evidence: {line(e)}", SMALL) for e in x["evidence"]]
         if x["before"]:
-            out += [P("Before it", H3), *[P(line(e) + ("" if e["confirmed"] else " (found by analysis)"), SMALL) for e in x["before"][-10:]]]
+            out += [P("Before it", H3), *[P(line(e) + ("" if e["confirmed"] else " (found by analysis)"), SMALL) for e in x["before"]]]
         if x["factors"]:
             out += [P("Possible contributing factors (not proven)", H3)]
-            for c in x["factors"][:5]:
+            for c in x["factors"]:
                 out.append(P(f"{c['text']} Confidence: {c['confidence']}.", SMALL))
-                out += [P(f"Evidence: {line(e)}", SMALL) for e in c["evidence"][:3]]
+                out += [P(f"Evidence: {line(e)}", SMALL) for e in c["evidence"]]
         for label, texts in (("Other explanations", x["alternatives"]), ("Data that would help", x["missing"]),
                              ("Inspect", x["inspection"])):
             if texts:
-                out.append(P(f"{label}: " + " ".join(t.rstrip(".") + "." for t in texts[:8]), SMALL))
+                out.append(P(f"{label}: " + " ".join(t.rstrip(".") + "." for t in texts), SMALL))
         out.append(Spacer(1, 8))
     if len(shown) < len(items):
         out.append(P(f"{len(shown)} of {len(items)} incidents shown, the most serious ones. The full list is in the JSON export.", SMALL))
@@ -181,7 +187,8 @@ def _spectrum(s):
     out = [P(s["note"])]
     for x in s["sources"]:
         peaks = ", ".join(f"{p['hz']:g} Hz ({p['axis'].upper()})" + (f", {p['note']}" if p["note"] else "") for p in x["peaks"][:5])
-        out.append(P(f"{x['label']} at {x['sample_hz']:g} samples per second: " + (peaks or "no clear peak") + ".", SMALL))
+        out.append(P(f"{x['label']} at {x['sample_hz']:g} samples per second: "
+                     + (f"strongest peaks {peaks}" if peaks else "no clear peak") + ".", SMALL))
     return out
 
 
@@ -191,7 +198,7 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
     src, score, cov = a["source"], a["score"], a["coverage"]
     story = [Paragraph('<font color="#0e7490">FlightLens AI</font>', H3), P("Flight analysis report", H1), P(flight["filename"]), Spacer(1, 6)]
     if src["simulated"]:
-        t = Table([[Paragraph("<b>SIMULATED FLIGHT.</b> This log was recorded in the ArduPilot simulator (SITL), not on a real aircraft.", BODY)]], [WIDTH])
+        t = Table([[Paragraph("<b>SIMULATED FLIGHT.</b> This log was recorded in a simulation, not on a real aircraft.", BODY)]], [WIDTH])
         t.setStyle(TableStyle([("BOX", (0, 0), (-1, -1), 1, colors.HexColor("#b45309")), ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#fef3c7"))]))
         story += [t, Spacer(1, 6)]
     fw = " ".join(filter(None, (src["firmware"], src["firmware_version"], src["firmware_hash"] and f"({src['firmware_hash']})")))
@@ -200,7 +207,7 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
         ("Flight controller", src["board"]), ("Log started (UTC)", src["started_at"] and src["started_at"][:19].replace("T", " ")),
         ("Sensors", ", ".join(f"{s['name']} ({s['detail']})" for s in src["sensors"])), ("Log format", src["format"]))],
         [WIDTH * 0.22, WIDTH * 0.78], header=False))
-    for w in src["warnings"]:
+    for w in ([a["outdated"]] if "outdated" in a else []) + src["warnings"]:
         story.append(P(f"Note: {w}", SMALL))
 
     story += [P("Diagnostic score and data coverage", H2),
@@ -213,14 +220,14 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
 
     story += [P("Flight summary", H2), _metrics(a["overview"])]
 
-    story += _incidents(a["incidents"])
+    story += _incidents(a)
 
     story.append(P("Findings", H2))
     for x in a["findings"]:
         if x["status"] in ("normal", "unsupported", "insufficient_data"):
             continue
         block = [_badge(x["status"]), P(f"{x['name']} [{x['rule_id']} v{x['rule_version']}]", H3), P(x["simple"]), P(x["technical"], SMALL)]
-        block += [P(f"Evidence{' at ' + clock(e['t']) if e['t'] is not None else ''}: {e['text']} [{e['source']}]", SMALL) for e in x["evidence"][:6]]
+        block += [P(f"Evidence{' at ' + clock(e['t']) if e['t'] is not None else ''}: {e['text']} [{e['source']}]", SMALL) for e in x["evidence"]]
         block += [P(f"Limit: {t['label']} {t['value']:g} {t['unit']} ({t['source']})", SMALL) for t in x["thresholds"]]
         if x["confidence"]:
             block.append(P(f"Confidence: {x['confidence']}", SMALL))
@@ -237,7 +244,8 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
                    "Shown in metres from home. Real coordinates are left out of this report.", SMALL))
     if a["track"]["outages"]:
         story.append(P("The path is broken where no GPS position was recorded: " + ", ".join(
-            f"{clock(p)} to {clock(q)}" for p, q in a["track"]["outages"][:12]) + ".", SMALL))
+            f"{clock(p)} to {clock(q)}" for p, q in a["track"]["outages"][:12])
+            + (f" and {more} more" if (more := len(a["track"]["outages"]) - 12) > 0 else "") + ".", SMALL))
 
     specs = [c for c in a["charts"] if c["id"] in CHARTS]
     raw = series.read(folder, [n for c in specs for n in c["channels"]])
@@ -246,9 +254,12 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
     if drawn:
         story += [P("Graphs", H2), *drawn]
     story += [P("Battery", H2), _metrics(a["battery"]), P("Vibration", H2), _metrics(a["vibration"])]
-    story += [P("Motors and ESCs", H2), *_motors(a["motors"]), P("Position estimator (EKF)", H2)]
-    story.append(_metrics(a["ekf"]) if a["ekf"] else P("This log has no estimator records."))
-    story += [P("Frequency analysis", H2), *_spectrum(a["spectrum"])]
+    if "outdated" in a:
+        story += [P("Motors, position estimator (EKF) and frequency analysis", H2), P(a["outdated"])]
+    else:
+        story += [P("Motors and ESCs", H2), *_motors(a["motors"]), P("Position estimator (EKF)", H2)]
+        story.append(_metrics(a["ekf"]) if a["ekf"] else P("This log has no estimator records."))
+        story += [P("Frequency analysis", H2), *_spectrum(a["spectrum"])]
 
     story.append(P("Timeline", H2))
     events = [e for e in a["events"] if e["kind"] != "message" or e["status"] != "information"]

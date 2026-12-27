@@ -121,7 +121,50 @@ def test_motor_speed_is_only_named_when_it_was_measured():
         and notes[200] == "matches 2 times motor speed"
         and "does not match" in notes[330].lower()
     )
-    assert s["markers"] == [{"hz": 100.0, "label": "Motor 1 speed (ESC, median)"}]
+    assert s["markers"] == [{"hz": 100.0, "label": "ESC 1 speed (ESC, median)"}]  # no outputs, so the motor is unknown
+
+
+def test_markers_name_the_motor_not_the_esc():
+    t = np.arange(0, 60, 1 / 200)
+    te = np.tile(np.arange(0, 60, 0.1), 4)
+    esc = np.repeat(np.arange(4), 600)
+    k = np.argsort(te, kind="stable")
+    tables = raw(t, signal(t, ()), "IMU") | {"ESC": {"t": te[k], "I": esc[k], "RPM": (3600.0 + 600 * esc)[k]}}
+    tables["RCOU"] = {"t": t, **{f"C{i}": np.full(len(t), 1500.0) for i in range(1, 5)}}
+    log = Log("test", {"EV": {"t": np.array([0.5, 59.5]), "Id": np.array([10, 11])}, **tables}, 60.0,
+              {f"SERVO{i + 1}_FUNCTION": n for i, n in enumerate((36, 33, 34, 35))}, messages=[(0.0, "ArduCopter V4.5.7 (abcdef12)")])
+    markers = spectrum.analyse(Flight(log))["sources"][0]["markers"]
+    assert [(m["hz"], m["label"][:7]) for m in markers] == [(60, "Motor 4"), (70, "Motor 1"), (80, "Motor 2"), (90, "Motor 3")]
+
+
+def test_alias_and_wide_speed_are_not_judged():
+    note = lambda hz, rate, *speeds: spectrum._peak_note(hz, 0.4, rate, speeds, None)
+    fast = (80.0, 80.0, 80.0)
+    assert "could be motor speed, seen at a wrong" in note(20.0, 50.0, fast).lower()
+    assert "above what these records can show" in note(12.0, 50.0, fast) and "loose part" not in note(12.0, 50.0, fast)
+    for hz in (75, 100, 150, 190, 260, 333):
+        assert "matches" not in note(hz, 1000.0, (60.0, 90.0, 120.0))
+    assert "changed too much" in note(100.0, 1000.0, (60.0, 90.0, 120.0))
+    assert note(100.0, 1000.0, (95.0, 100.0, 105.0)) == "matches motor speed"
+
+
+@pytest.mark.parametrize(
+    "option, imu, labels",
+    [
+        (4, True, ["IMU 1, before the filters", "IMU 1, after the autopilot's filters"]),
+        (4, False, ["IMU 1, before the filters", "sensor set 2, filter state unknown"]),
+        (3, True, ["IMU 1, before the filters", "IMU 1, after the autopilot's filters"]),
+        (3, False, ["sensor set 1, filter state unknown", "sensor set 2, filter state unknown"]),
+        (2, False, ["IMU 1, after the autopilot's filters", "IMU 2, after the autopilot's filters"]),
+    ],
+)
+def test_batches_are_named_by_what_is_known(option, imu, labels):
+    tables = batches(((123.0, 2.0),))
+    tables["ISBH"]["instance"] = np.arange(24) % 2
+    if imu:
+        tables["IMU"] = {"t": np.array([1.0]), "I": np.array([0])}
+    found = analyse(tables, {"INS_LOG_BAT_OPT": option})["sources"]
+    assert [s["label"] for s in found] == [f"Accelerometer, {x}" for x in labels]
 
 
 def test_gap_is_null_not_filled():

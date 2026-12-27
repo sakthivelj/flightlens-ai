@@ -25,6 +25,7 @@ export interface Flight {
 }
 
 export interface Analysis {
+  outdated?: string; // set when version 0.1 made the analysis. Then ekf, motors, spectrum, incidents and track.waypoints are absent
   engine_version: string;
   source: Source;
   duration_s: number;
@@ -49,7 +50,7 @@ export interface Analysis {
 
 export interface Source {
   format: string; // "ArduPilot DataFlash (binary)"
-  simulated: boolean; // true: SITL log. Must be shown prominently everywhere.
+  simulated: boolean; // true: recorded in a simulation. Must be shown prominently everywhere.
   firmware: string | null; // "ArduCopter"
   firmware_version: string | null; // "V4.5.1"
   firmware_hash: string | null;
@@ -108,7 +109,7 @@ export interface FlightEvent {
   status: Status; // normal | information | warning | critical
   title: string;
   detail: string;
-  source: string; // "ERR", "EV", "MODE", "MSG", "rule BAT-001"
+  source: string; // "ERR", "EV", "MODE", "MSG", "vehicle_status.nav_state", "rule BAT-001"
   confirmed: boolean; // true: recorded by the autopilot. false: inferred by a rule.
 }
 

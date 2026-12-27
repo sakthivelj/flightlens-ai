@@ -24,7 +24,7 @@ ERROR_DEG, LEAN_DEG, LOST_S = 30.0, 15.0, 1.0
 FULL_THROTTLE = 90.0  # percent; THRUST_LOSS_CHECK_MINIMUM_THROTTLE in the same file
 # crash_check.cpp skips Acro and Flip, and Autorotate on helicopters. Throw and Turtle start upside down on purpose.
 NO_ANGLE_MODES = {"Acro", "Flip", "Autorotate", "Throw", "Turtle"}
-MANUAL_THROTTLE = NO_ANGLE_MODES | {"Stabilize", "Stabilized", "Manual", "Drift", "Sport", "Rattitude", "Altitude NoGPS"}
+MANUAL_THROTTLE = NO_ANGLE_MODES | {"Stabilize", "Stabilized", "Manual", "Drift", "Sport", "Rattitude", "Guided NoGPS"}
 TECS_MODES = {"Circle", "FBWB", "Cruise", "Auto", "RTL", "Loiter", "Guided", "Takeoff", "Autoland"}
 # Everything below is a FlightLens choice, not an ArduPilot limit.
 SINK_FACTOR, MIN_DROP_M, IN_AIR_M = 2.0, 5.0, 2.0
@@ -68,6 +68,8 @@ WORDS = [
 TEXTS = [
     ("motor_abnormality", r"^potential thrust loss|^motor \d+ (?:fail|lost)"),
     ("ekf_failure", r"^ekf variance|^ahrs: dcm active"),
+    ("disarm_in_air", r"^motors emergency stopped$|^motor interlock disabled$|^parachute released$"
+     r"|kill[- ]switch engaged|\bkill engaged|flight terminat(?:ed|ion active)"),
 ]
 WARNING_TEXT = re.compile(
     r"fail|error|lost|unhealthy|glitch|variance|dcm active|imbalance|crash|brown|emergenc|stopped|inconsistent"
@@ -97,6 +99,7 @@ TITLES = {
     "system_error": "Flight controller error",
     "failsafe": "Failsafe",
 }
+MEASURED = {"vibration", "loss_of_control", "altitude_loss", "gps_loss"}  # their evidence gives the peak or length of a period
 SEVERE = {
     "crash",
     "loss_of_control",
@@ -256,11 +259,13 @@ def wording(e):
     return f"{e['title']}: {e['detail'][0].lower() + e['detail'][1:]}" if e["detail"] else e["title"]
 
 
-def notable(f, events) -> list[dict]:
-    """Everything worth telling about the log, in order. `tag` links an item to a possible factor; `p` ranks it (0 first)."""
+def notable(f, events, moments) -> list[dict]:
+    """Everything worth telling about the log, in order. `tag` links an item to a possible factor; `p` ranks it (0 first).
+
+    `known` holds the text as it was at each of the `moments` (in order) that lie inside the item: a later peak can be a result."""
     out = []
 
-    def add(t, text, source, confirmed=False, tag="", p=2, end=None, key=None):
+    def add(t, text, source, confirmed=False, tag="", p=2, end=None, key=None, known=None):
         out.append(
             {
                 "t": num(t, 3),
@@ -271,12 +276,14 @@ def notable(f, events) -> list[dict]:
                 "tag": tag,
                 "p": p,
                 "key": key,
+                "known": known or {},
             }
         )
 
     def ranges(items, text, source, **kw):
         for a, b in items[:MAX_ITEMS]:
-            add(a, text(a, b), source, end=b, **kw)
+            inside = moments[bisect_left(moments, num(a, 3)) : bisect_left(moments, b)]
+            add(a, text(a, b), source, end=b, known={t: text(a, max(a, t))[:240] for t in inside}, **kw)
 
     for e in f.events:
         text = wording(e)
@@ -434,6 +441,11 @@ def notable(f, events) -> list[dict]:
     return sorted(out, key=lambda x: x["t"])
 
 
+def known_by(x, t):
+    """The text of a notable item with only what was measured up to `t`, which is the time of an incident."""
+    return x["known"].get(t, x["text"]) + x.get("since", "")
+
+
 # --- detectors ------------------------------------------------------------------------------
 
 
@@ -477,6 +489,25 @@ def record_kind(e):
     return None
 
 
+def heights(f, t):
+    """(channel, height above the takeoff point) at `t`, for each height source that has both."""
+    start = max((a for a, _ in f.airborne or [] if a <= t), default=0)
+    return [
+        (n, h - base)
+        for n in ("alt", "baro_alt")
+        if (h := at(f, n, t, 1.0)) is not None and (base := at(f, n, start, 1.0)) is not None
+    ]
+
+
+def stopped_in_air(f, e):
+    """Whether a recorded motor stop is more than the end of a landing."""
+    if e["title"] == "Motor interlock disabled":  # also written at every disarm; on a helicopter it starts an autorotation
+        i = bisect_right(f.armed or [], (e["t"], np.inf)) - 1
+        if f.vehicle != "Multicopter" or i < 0 or e["t"] > f.armed[i][1] - 0.5:
+            return False
+    return e["title"] == "Parachute released" or min((h for _, h in heights(f, e["t"])), default=np.inf) > IN_AIR_M
+
+
 def recorded(f):
     """One incident for each thing the autopilot recorded while armed. Records of one thing within two seconds are joined."""
     out, last = [], {}
@@ -486,7 +517,9 @@ def recorded(f):
             cleared.setdefault(e["error"][0], []).append(e["t"])
     for e in f.while_armed():
         kind = record_kind(e)
-        if kind is None or (e["kind"] == "message" and is_flying(f, e["t"]) is False):
+        if kind is None or (e["kind"] in ("message", "event") and is_flying(f, e["t"]) is False):
+            continue
+        if kind == "disarm_in_air" and not stopped_in_air(f, e):
             continue
         group = (
             (kind, e["title"])
@@ -509,6 +542,9 @@ def recorded(f):
             title = "Hard landing" if e["title"].lower().startswith("hard landing") else "Crash detected by the autopilot"
         elif kind == "gps_loss" and "error" in e and e["error"][0] == 11:
             title = "GPS position glitch"
+        elif kind == "disarm_in_air":
+            chute = e["title"] == "Parachute released"
+            title = "Parachute released" if chute else "Motor stop recorded" + (" in the air" if is_flying(f, e["t"]) else "")
         elif kind in ("sensor_failure", "system_error", "failsafe") and e["source"] == "ERR":
             title = f"{title}: {e['title']}" if kind != "failsafe" else e["title"]
         last[group] = incident(
@@ -552,7 +588,9 @@ def gps_losses(f, found):
             same["keys"].add(key)
             same.update(t=min(same["t"], num(a, 3)), t_end=max(same["t_end"], num(b, 3)))
         else:
-            found.append(incident("gps_loss", a, b, True, "high", "", [line], keys=[key], cleared=b < f.duration - 1))
+            never = not (f.fix & (f.gps["t"] < a)).any()
+            title = "Flight without a GPS position" if never else None
+            found.append(incident("gps_loss", a, b, True, "high", "", [line], title, keys=[key], cleared=b < f.duration - 1))
 
 
 def control_losses(f, found):
@@ -563,6 +601,9 @@ def control_losses(f, found):
             return
         bad, need = (err > ERROR_DEG) & (lean > LEAN_DEG) & ~in_modes(f, t, NO_ANGLE_MODES), LOST_S
         what, limit = err, f"ArduCopter treats more than {ERROR_DEG:.0f}° for {LOST_S:.0f} s as lost control (crash_check.cpp)"
+        if re.match(r"V([0-2]\.|3\.[01]\b)", f.version or ""):  # crash_check.pde of 3.1 has another check, 3.2 has this one
+            limit = f"FlightLens uses the limit of ArduCopter 3.2 and later, {ERROR_DEG:.0f}° for {LOST_S:.0f} s. "
+            limit += "This version has no such check"
         say = "from the target"
     elif f.log.autopilot == "PX4" and f.vehicle == "Multicopter" and (f.param("FD_FAIL_R") or f.param("FD_FAIL_P")):
         t, roll, pitch = pair(f, "roll", "pitch", f.window)  # FailureDetector::updateAttitudeStatus
@@ -604,19 +645,34 @@ def control_losses(f, found):
 
 def descent_limit(f):
     """(fastest descent the vehicle would command in m/s, parameter names) from its own settings, or (None, "")."""
-    P = f.param
-    if f.firmware == "ArduCopter":  # cm/s (ArduCopter/Parameters.cpp and AC_WPNav.cpp)
-        pilot = next((n for n in ("PILOT_SPEED_DN", "PILOT_SPEED_UP", "PILOT_VELZ_MAX") if P(n)), None)
-        names = [n for n in (pilot, "WPNAV_SPEED_DN", "LAND_SPEED_HIGH", "LAND_SPEED") if n and P(n)]
-        scale = 0.01
+    P, speeds = f.param, {}
+    if f.firmware == "ArduCopter":  # cm/s up to 4.6; other names in m/s from 4.7 on (Parameters.cpp, AC_WPNav.cpp, mode_land.cpp)
+        for scale, pilot, others in (
+            (0.01, ("PILOT_SPEED_DN", "PILOT_SPEED_UP", "PILOT_VELZ_MAX"), ("WPNAV_SPEED_DN", "LAND_SPEED_HIGH", "LAND_SPEED")),
+            (1.0, ("PILOT_SPD_DN", "PILOT_SPD_UP"), ("WP_SPD_DN", "LAND_SPD_HIGH_MS", "LAND_SPD_MS")),
+        ):
+            names = [next((n for n in pilot if P(n)), None), *others]
+            speeds |= {n: abs(P(n)) * scale for n in names if n and P(n)}
     elif f.log.autopilot == "PX4" and f.vehicle == "Multicopter":  # m/s (mc_pos_control parameters)
-        names, scale = [n for n in ("MPC_Z_VEL_MAX_DN", "MPC_LAND_SPEED") if P(n)], 1.0
+        speeds = {n: abs(P(n)) for n in ("MPC_Z_VEL_MAX_DN", "MPC_LAND_SPEED") if P(n)}
     elif f.vehicle == "Fixed-wing" and P("TECS_SINK_MAX"):
-        names, scale = ["TECS_SINK_MAX"], 1.0
-    else:
-        return None, ""
-    best = max(names, key=lambda n: abs(P(n)), default=None)
-    return (abs(P(best)) * scale, best) if best and abs(P(best)) * scale > 0.1 else (None, "")
+        speeds = {"TECS_SINK_MAX": abs(P("TECS_SINK_MAX"))}
+    best = max(speeds, key=speeds.get, default=None)
+    return (speeds[best], best) if best and speeds[best] > 0.1 else (None, "")
+
+
+def ordered_descent(f, t):
+    """Fastest descent in m/s that the mission or the ground station asked for (MAV_CMD_DO_CHANGE_SPEED, type 3), at each time."""
+    out = np.zeros(len(t))
+    for table, cmd, kind, speed, modes in (  # which modes obey: do_change_speed() and set_speed_down() in ArduCopter
+        ("CMD", "CId", "Prm1", "Prm2", {"Auto", "Auto RTL"}),
+        ("MAVC", "Cmd", "P1", "P2", {"Auto", "Auto RTL", "Guided", "RTL"}),
+    ):
+        x = f.log.get(table, cmd, kind, speed) if f.firmware == "ArduCopter" else None
+        if x:
+            v = x[speed][(x[cmd] == 178) & (x[kind] == 3)].astype(float)
+            out = np.where(in_modes(f, t, modes), np.maximum(out, v[np.isfinite(v)].max(initial=0)), out)
+    return out
 
 
 def altitude_losses(f, found):
@@ -625,7 +681,8 @@ def altitude_losses(f, found):
     lost = joined(sorted((i["t"], i["t_end"] + 5) for i in found if i["kind"] == "loss_of_control"), 0)
     if len(t) < 5 or (limit is None and not lost):
         return
-    known, limit = limit is not None, limit or IMPACT_SINK / SINK_FACTOR
+    known, setting = limit is not None, limit or IMPACT_SINK / SINK_FACTOR
+    limit = np.maximum(setting, ordered_descent(f, t))
     sink = np.nan_to_num(sink_rate(t, v), nan=0.0)
     has_baro = "baro_alt" in f.channels and f.channels["baro_alt"]["source"] != f.channels["alt"]["source"]
     if has_baro:  # both height sources must show the descent; one alone can be a sensor or estimate error
@@ -646,7 +703,7 @@ def altitude_losses(f, found):
     below = np.zeros(len(t), bool)
     if "alt_target" in f.channels:
         gap = an.nearest(*f.value("alt_target"), t, 0.5) - v
-        below = (gap > MIN_DROP_M) & (sink > max(1.0, 0.5 * limit)) & automatic
+        below = (gap > MIN_DROP_M) & (sink > np.maximum(1.0, 0.5 * limit)) & automatic
     seeds = joined(an.spans(t, fast | below), 2.0)
     # The incident starts where the descent first passed the limit, not where it became extreme.
     whole = joined(an.spans(t, (sink > limit) & allowed | below), 2.0)
@@ -657,14 +714,19 @@ def altitude_losses(f, found):
         drop = float(v[k].max() - v[k][-1])
         if drop < MIN_DROP_M:
             continue
-        rate = float(sink[an.between(t, a, b)].max())
+        rate, top = float(sink[an.between(t, a, b)].max()), float(limit[an.between(t, a, b)].max())
         evidence = [
             {
                 "text": f"Altitude fell {drop:.0f} m, from {v[k].max():.0f} m to {v[k][-1]:.0f} m, at up to {rate:.1f} m/s",
                 "t": num(a, 3),
                 "source": f.channels["alt"]["source"],
             },
-            {"text": f"The fastest descent set on this vehicle is {limit:.1f} m/s ({name})", "t": None, "source": "parameters"}
+            {
+                "text": f"The fastest descent set on this vehicle is {setting:.1f} m/s ({name})"
+                + (f", and a speed command allowed {top:.1f} m/s" if top > setting else ""),
+                "t": None,
+                "source": "parameters",
+            }
             if known
             else {
                 "text": f"The log has no descent limit. FlightLens uses {IMPACT_SINK:g} m/s while control is lost",
@@ -709,46 +771,67 @@ def impacts(f, found):
             start <= a <= end for a, _ in f.window
         ):
             continue
-        since = max(start, end - 15)
-        signs, times = [], []
-        k = an.between(ta, since, end + 2)
-        if len(size[k]) and size[k].max() >= IMPACT_MS2:
-            times.append(float(ta[k][size[k].argmax()]))
-            signs.append({"text": f"Acceleration reached {size[k].max() / G:.1f} g", "t": num(times[-1], 3), "source": "IMU[0]"})
         t, v = f.value(height)
-        k = an.between(t, since, end + 2)
-        rate = np.nan_to_num(sink_rate(t[k], v[k]), nan=0.0)
-        quick = np.flatnonzero(rate >= IMPACT_SINK)
-        if len(quick) and quick[-1] + 2 < len(rate) and rate[quick[-1] :].min() < 1.0 and np.abs(rate[-2:]).max() < 1.0:
-            times.append(float(t[k][quick[-1]]))
-            signs.append(
-                {
-                    "text": f"A descent of {rate[quick[-1]]:.1f} m/s stopped within about a second",
-                    "t": num(times[-1], 3),
-                    "source": f.channels[height]["source"],
-                }
-            )
-        k = an.between(tl, end - 1, end)
-        if len(lean[k]) > 2 and np.median(lean[k]) >= IMPACT_LEAN and signs:
-            signs.append({"text": f"The vehicle ended leaning {np.median(lean[k]):.0f}°", "t": num(end, 3), "source": "ATT"})
-        lost = next(
-            (i for i in found if i["kind"] == "loss_of_control" and i["t"] <= min(times, default=0) <= i["t_end"] + 5), None
-        )
-        if lost and signs:
-            signs.append({"text": "Control was already lost before this", "t": lost["t"], "source": "ATT"})
-        if len(signs) >= 2 and max(times) - min(times) < 3:
-            found.append(
-                incident(
-                    "crash",
-                    min(times),
-                    max(times),
-                    False,
-                    "high" if len(signs) > 2 else "medium",
-                    "",
-                    signs,
-                    "Possible crash or hard impact",
+        k = an.between(t, start, end + 2)
+        t, v = t[k], v[k]
+        rate = np.nan_to_num(sink_rate(t, v), nan=0.0)
+        # A wreck can stay armed for minutes, so look where the flight ended: at the recorded landing, else where the height
+        # last changed, else at the disarm.
+        moved = t[np.abs(rate) > 1]
+        ends = {next((b for a, b in reversed(f.airborne or []) if a < end and b > start), end), end}
+        if len(moved):
+            ends.add(min(float(moved[-1]) + 5, end))
+        for last in sorted(ends):
+            since, until = max(start, last - 15), last + 2
+            signs, times = [], []
+            quick = np.flatnonzero((rate >= IMPACT_SINK) & (t >= since) & (t <= until))
+            if len(quick):
+                q = float(t[quick[-1]])
+                soon, rest = rate[an.between(t, q, q + 2)], v[np.searchsorted(t, q + 2) :]
+                if soon.min() < 0.3 * rate[quick[-1]] and (not len(rest) or rest[0] - rest.min() < IN_AIR_M):  # and it did not go on down
+                    times.append(q)
+                    since, until = max(since, q - 3), min(until, q + 3)
+                    signs.append(
+                        {
+                            "text": f"A descent of {rate[quick[-1]]:.1f} m/s stopped within about two seconds",
+                            "t": num(q, 3),
+                            "source": f.channels[height]["source"],
+                        }
+                    )
+            k = an.between(ta, since, until)
+            if len(size[k]) and size[k].max() >= IMPACT_MS2:
+                times.append(float(ta[k][size[k].argmax()]))
+                signs.insert(
+                    0, {"text": f"Acceleration reached {size[k].max() / G:.1f} g", "t": num(times[-1], 3), "source": "IMU[0]"}
                 )
+            k = an.between(tl, end - 1, end)
+            if len(lean[k]) > 2 and np.median(lean[k]) >= IMPACT_LEAN and signs:
+                signs.append({"text": f"The vehicle ended leaning {np.median(lean[k]):.0f}°", "t": num(end, 3), "source": "ATT"})
+            lost = next(
+                (
+                    i
+                    for i in found
+                    if signs and i["kind"] == "loss_of_control" and i["t"] <= max(times) + 3 and min(times) <= i["t_end"] + 5
+                ),
+                None,
             )
+            if lost:
+                order = "already lost before" if lost["t"] <= min(times) else "lost right after"
+                signs.append({"text": f"Control was {order} this", "t": lost["t"], "source": lost["evidence"][0]["source"]})
+            if len(signs) >= 2:
+                found.append(
+                    incident(
+                        "crash",
+                        min(times),
+                        max(times),
+                        False,
+                        "high" if len(signs) > 2 else "medium",
+                        "",
+                        signs,
+                        "Possible crash or hard impact",
+                    )
+                )
+                break
 
 
 def disarms(f, found):
@@ -756,29 +839,29 @@ def disarms(f, found):
     for _, end in (f.armed or [])[:MAX_ITEMS]:
         if end >= f.duration - 0.05 or f.airborne is None or not any(abs(b - end) < 0.2 for _, b in f.airborne):
             continue
-        if any(i["kind"] == "crash" and abs(i["t"] - end) < 3 for i in found):
+        if any(
+            i["kind"] == "crash" and abs(i["t"] - end) < 3 or i["kind"] == "disarm_in_air" and -3 < end - i["t"] < 15 for i in found
+        ):
             continue
-        heights = [
-            (n, h - base)
-            for n in ("alt", "baro_alt")
-            if (h := at(f, n, end, 1.0)) is not None
-            and (base := at(f, n, max((a for a, b in f.airborne if a <= end), default=0), 1.0)) is not None
-        ]
-        if not heights or min(h for _, h in heights) <= IN_AIR_M:
+        high = heights(f, end)
+        if not high or min(h for _, h in high) <= IN_AIR_M:
             continue
-        t, v = f.value(heights[0][0])
+        t, v = f.value(high[0][0])
         after = v[an.between(t, end, end + 3)]
         fell = len(after) > 2 and after[0] - after.min() > 2
         moving = (at(f, "gps_speed", end, 1.0) or 0) > 3 or abs(at(f, "climb", end, 1.0) or 0) > 1
+        # ArduCopter marks the vehicle as landed while it disarms, so only an earlier landing record is an observation.
+        landed = next((end - b for _, b in f.airborne if 0.01 < end - b < 0.2), None)
         # Only a multicopter's land detector can be trusted in a still hover. A plane may have landed on higher ground.
-        if not (fell or moving or f.vehicle in ("Multicopter", "Helicopter")):
+        if not (fell or moving or landed is None and f.vehicle in ("Multicopter", "Helicopter")):
             continue
         evidence = [
             {"text": "The autopilot recorded the disarm", "t": num(end, 3), "source": "EV / ARM"},
             {
-                "text": f"Height above the takeoff point {heights[0][1]:.1f} m, and no landing was recorded before",
+                "text": f"Height above the takeoff point {high[0][1]:.1f} m, and "
+                + (f"a landing was recorded only {landed:.2f} s before" if landed else "no landing was recorded before"),
                 "t": num(end, 3),
-                "source": f.channels[heights[0][0]]["source"],
+                "source": f.channels[high[0][0]]["source"],
             },
         ]
         if fell:
@@ -786,7 +869,7 @@ def disarms(f, found):
                 {
                     "text": f"Altitude then fell by {after[0] - after.min():.0f} m within 3 s",
                     "t": num(end, 3),
-                    "source": f.channels[heights[0][0]]["source"],
+                    "source": f.channels[high[0][0]]["source"],
                 }
             )
         found.append(incident("disarm_in_air", end, end, True, "high" if fell or moving else "medium", "", evidence))
@@ -1200,17 +1283,18 @@ CHARTS = {
 def absent(f, kind):
     """Telemetry that would help with this kind of incident and is not in this log."""
     has, ch = f.log.get, f.channels
+    unread = bool(f.log.origin)  # the PX4 and telemetry parsers do not read these, so nothing is known about them
     lists = {
         "motors": ("Motor outputs", has("RCOU") or has("MOT")),
         "esc": ("ESC telemetry: speed, current and temperature of each motor", has("ESC")),
-        "vibe": ("Vibration levels", "vibe_x" in ch),
+        "vibe": ("Vibration levels", "vibe_x" in ch or "px4_vibe" in ch),
         "imu": ("Accelerometer records", "acc_x" in ch),
         "current": ("Battery current", "batt_curr" in ch),
         "volt": ("Battery voltage", "batt_volt" in ch),
         "board": ("Supply voltage of the flight controller", "board_volt" in ch),
         "target": ("Target roll and pitch", "roll_target" in ch),
-        "rc": ("Pilot stick inputs", has("RCIN")),
-        "rssi": ("Radio signal strength", has("RSSI") or has("RAD")),
+        "rc": ("Pilot stick inputs", has("RCIN") or unread),
+        "rssi": ("Radio signal strength", has("RSSI") or has("RAD") or unread),
         "alt": ("Altitude", "alt" in ch),
         "baro": ("Barometer altitude", "baro_alt" in ch),
         "ekf": ("Estimator (EKF) records", any(has(n) for n in ("XKF1", "XKF4", "NKF1", "NKF4", "EKF1"))),
@@ -1241,23 +1325,36 @@ def absent(f, kind):
     return [lists[k][0] for k in want.split() if not lists[k][1]]
 
 
+# Incidents that can explain a later one. An impact can explain anything that starts within seconds of it.
+LEADS = {
+    "crash": ("loss_of_control", "altitude_loss", "disarm_in_air"),
+    "altitude_loss": ("loss_of_control", "altitude_loss", "disarm_in_air"),
+    "power_interruption": ("loss_of_control", "altitude_loss", "disarm_in_air"),
+    "loss_of_control": ("disarm_in_air",),
+}
+
+
 def factors(f, i, items, found):
     """Possible contributing factors, each tied to records in the window. `items` are the notable things of the window."""
     kind, t = i["kind"], i["t"]
     start = max(0.0, t - BEFORE_S)
     # A crash is explained by what came before control was lost, not by the tumbling after it.
-    origin = (
-        min((x["t"] for x in found if x["kind"] in ("loss_of_control", "altitude_loss") and start <= x["t"] < t), default=t)
-        if kind in ("crash", "altitude_loss", "power_interruption")
-        else t
+    first = next(
+        (
+            x
+            for x in found
+            if start <= x["t"] < t
+            and (x["kind"] in LEADS.get(kind, ()) or x["kind"] == "crash" and kind != "crash" and x["t"] >= t - 5)
+        ),
+        None,
     )
+    origin = first["t"] if first else t
     out = []
 
     def add(text, confidence, evidence):
         out.append({"text": text, "confidence": confidence, "evidence": evidence[:4]})
 
-    if origin < t:
-        first = next(x for x in found if x["t"] == origin and x["kind"] in ("loss_of_control", "altitude_loss"))
+    if first:
         add(
             f"{first['title']} came first, {t - origin:.1f} s earlier, and may have led to this.",
             "high" if kind == "crash" else "medium",
@@ -1292,7 +1389,9 @@ def factors(f, i, items, found):
                 [{"text": f"Mode changed to {turn['name']}", "t": num(turn["t0"], 3), "source": "MODE"}, *jumps],
             )
     for tag in RELEVANT.get(kind, ()):
-        before = [x for x in items if x["tag"] == tag and x["t"] <= origin]
+        # What an impact or a tumble also produces must have lasted a second before it to count as coming first.
+        late = lambda x: tag in ("vib", "height", "motor") and x["end"] > origin > x["t"] - 1e-9 and origin - x["t"] < 1
+        before = [x for x in items if x["tag"] == tag and x["t"] <= origin and not late(x)]
         during = (
             [x for x in items if x["tag"] == tag and origin < x["t"] <= origin + 3]
             if tag in ("thrust", "board", "volt") and kind in ("crash", "loss_of_control", "altitude_loss")
@@ -1309,7 +1408,7 @@ def factors(f, i, items, found):
             if not before:
                 text += " This appeared just after the start, so it may also be a result."
             lines = [
-                {k: x[k] for k in ("text", "t", "source")}
+                {"text": known_by(x, origin), "t": x["t"], "source": x["source"]}
                 for x in sorted(before or during, key=lambda x: (x["p"], abs(origin - x["t"])))
             ]
             add(text, confidence if before else "low", lines)
@@ -1317,7 +1416,9 @@ def factors(f, i, items, found):
         low = [x for x in items if x["tag"] == "volt" and x["t"] < t and x["key"] not in i["keys"]]
         if low:
             add(
-                "The battery was already low before this.", "high", [{k: x[k] for k in ("text", "t", "source")} for x in low[-2:]]
+                "The battery was already low before this.",
+                "high",
+                [{"text": known_by(x, t), "t": x["t"], "source": x["source"]} for x in low[-2:]],
             )
         cap, used = f.param("BATT_CAPACITY") or 0, at(f, "batt_mah", t)
         if cap > 0 and used and used > 0.7 * cap:
@@ -1401,7 +1502,12 @@ def tell(f, i, earlier, has_factors):
         if i["confirmed"]
         else "One motor worked at its limit while the opposite one was low, and the vehicle still did not follow its target.",
         "vibration": f"Vibration was high for {length:.0f} s." if length >= 1 else "The autopilot reacted to high vibration.",
-        "disarm_in_air": "The motors were switched off although the vehicle was still in the air.",
+        "disarm_in_air": "The motors were switched off although the vehicle was still in the air."
+        if "last" not in i
+        else "The autopilot recorded a parachute release."
+        if i["title"].startswith("Parachute")
+        else "The autopilot recorded an order that stops the motors"
+        + (" while the vehicle was in the air." if i["title"].endswith("air") else ". The log does not show if it was flying."),
         "power_interruption": "The records stop while the vehicle is still armed. "
         + (
             "Some data suggests that it was already on the ground."
@@ -1470,7 +1576,7 @@ def investigate(f, findings: list[dict], events: list[dict]) -> list[dict]:
     if len(found) > MAX_INCIDENTS:  # the worst first, then the earliest
         found = sorted(found, key=lambda i: (("critical", "warning", "information").index(i["status"]), i["t"]))[:MAX_INCIDENTS]
     found.sort(key=lambda i: (i["t"], RANK.index(i["kind"])))
-    items = notable(f, events)
+    items = notable(f, events, sorted({i["t"] for i in found}))
     times, count = [x["t"] for x in items], {}
     # Long conditions can start before the window, so look at these separately.
     longer = [x for x in items if x["end"] - x["t"] > 1]
@@ -1484,7 +1590,9 @@ def investigate(f, findings: list[dict], events: list[dict]) -> list[dict]:
             i["evidence"].append(low)
             i["low"] = True
             if not i["confirmed"]:
-                i.update(confidence="medium", title="Attitude far from its target, probably on the ground")
+                i["confidence"] = "medium"
+                if kind == "loss_of_control":
+                    i["title"] = "Attitude far from its target, probably on the ground"
         if i.get("ground"):
             i["evidence"].append(
                 {"text": "The vehicle was not flying at this time", "t": None, "source": "takeoff and landing records"}
@@ -1499,14 +1607,19 @@ def investigate(f, findings: list[dict], events: list[dict]) -> list[dict]:
                 {"text": f"The mode then changed to {after[0]['name']}", "t": num(after[0]["t0"], 3), "source": "MODE"}
             )
         window = items[bisect_left(times, a) : bisect_right(times, b)]
-        window += [x | {"text": f"{x['text']} (already since {an.clock(x['t'])})"} for x in longer if x["t"] < a <= x["end"]][:20]
+        window += [x | {"since": f" (already since {an.clock(x['t'])})"} for x in longer if x["t"] < a <= x["end"]][:20]
         earlier = [x for x in found[:n] if x["t"] >= a]
         why = factors(f, i, window, found)
         covered = i["keys"].union(*(x["keys"] for x in earlier)) if earlier else i["keys"]
         lead = [
             {
                 "t": x["t"],
-                "text": first if (first := x["evidence"][0]["text"]).startswith(x["title"]) else f"{x['title']}. {first}",
+                # The evidence of a condition that was still going on also covers what came later.
+                "text": f"{x['title']}, which was still going on"
+                if x["t_end"] > t and x["kind"] in MEASURED
+                else first
+                if (first := x["evidence"][0]["text"]).startswith(x["title"])
+                else f"{x['title']}. {first}",
                 "source": x["evidence"][0]["source"],
                 "confirmed": x["confirmed"],
                 "p": -1,
@@ -1518,9 +1631,11 @@ def investigate(f, findings: list[dict], events: list[dict]) -> list[dict]:
             if (
                 x["t"] < t
                 and x["key"] not in covered
+                and not (kind == "crash" and x["tag"] == "shock" and x["end"] >= t)  # this is the impact itself
                 and not (x["tag"] == "att" and any(y["kind"] == "loss_of_control" and x["t"] >= y["t"] for y in earlier))
             ):
-                same = seen.setdefault((x["text"], x["source"]), x | {"t": max(x["t"], num(a, 3)), "n": 0})
+                text = known_by(x, t)
+                same = seen.setdefault((text, x["source"]), x | {"text": text, "t": max(x["t"], num(a, 3)), "n": 0})
                 same["n"] += 1
         rest = [x | {"text": f"{x['text']} ({x['n']} times)" if x["n"] > 1 else x["text"]} for x in seen.values()]
         chosen = sorted(lead + rest, key=lambda x: (x["p"], t - x["t"]))[:MAX_BEFORE]

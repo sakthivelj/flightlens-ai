@@ -112,13 +112,19 @@ def _from_batches(f):
             for i in range(0, xyz.shape[1] - size + 1, size):
                 starts.append(t + i / rate)
                 parts.append(xyz[:, i : i + size])
-        # With option 4 the sampler logs each sensor twice and adds the number of sensors to the second one.
-        after = (options & 4 and sensors and inst >= sensors) or (options & 2 and not options & 4)
-        number = inst - sensors + 1 if options & 4 and sensors and inst >= sensors else inst + 1
-        name = f"{KINDS[kind][0]}, IMU {number}" + (
-            ", after the autopilot's filters" if after else ", before the filters" if options & 4 else ""
-        )
-        out.append((kind, name, "ISBD", rate, np.array(starts), np.array(parts), bool(after)))
+        # Write_ISBH() adds the number of sensors to the second pass, which is after the filters. There is a second pass with
+        # option 4, and with option 2 for sensors that log at sensor rate (option 1).
+        second = bool(sensors) and inst >= sensors
+        counted = bool(sensors) or not options & 4 or inst == 0  # else it can belong to either pass
+        after, state = second or options & 3 == 2 and counted, ""
+        if after:
+            state = ", after the autopilot's filters"
+        elif options & 6 == 4 and counted or options & 7 == 3 and sensors and (kind, inst + sensors) in found:
+            state = ", before the filters"
+        name = f"{KINDS[kind][0]}, IMU {inst - sensors + 1 if second else inst + 1}{state}"
+        if options & 6 and not state:
+            name = f"{KINDS[kind][0]}, sensor set {inst + 1}, filter state unknown"
+        out.append((kind, name, "ISBD", rate, np.array(starts), np.array(parts), after))
     return out, dropped
 
 
@@ -179,10 +185,10 @@ def _markers(f):
 
     esc = f.log.get("ESC", "RPM", "I")
     if esc:
+        motor = {i: m for m, i in f.motors["esc_of"].items()}
         for i in np.unique(esc["I"])[:12].tolist():
-            speed(
-                flying({c: esc[c][esc["I"] == i] for c in ("t", "RPM")}, "RPM", 1 / 60), f"Motor {int(i) + 1} speed (ESC, median)"
-            )
+            name = f"Motor {motor[i]}" if i in motor else f"ESC {int(i) + 1}"  # the order of the ESCs is not that of the motors
+            speed(flying({c: esc[c][esc["I"] == i] for c in ("t", "RPM")}, "RPM", 1 / 60), f"{name} speed (ESC, median)")
     rpm = f.log.get("RPM")
     for c in ("rpm1", "rpm2", "RPM"):
         if rpm and c in rpm:
@@ -212,16 +218,32 @@ def _markers(f):
     return speeds, own, [{"hz": round(hz, 1), "label": label} for hz, label in out], remark
 
 
-def _peak_note(hz, step, speeds, own):
-    notes = []
+def _peak_note(hz, step, rate, speeds, own):
+    """What the peak at `hz` agrees with. A speed that moved over a wide range would agree with almost any peak, so it proves nothing."""
+    notes, wide, near = [], False, max(1.5 * step, 0.02 * hz)
     for k in (1, 2, 3, 4):
-        if any(k * lo - max(1.5 * step, 0.02 * hz) <= hz <= k * hi + max(1.5 * step, 0.02 * hz) for lo, _, hi in speeds):
+        hits = [k * (hi - lo) <= 0.3 * mid for lo, mid, hi in speeds if k * lo - near <= hz <= k * hi + near]
+        if any(hits):
             notes.append("matches motor speed" if k == 1 else f"matches {k} times motor speed")
             break
+        wide |= bool(hits)
+    if not notes:
+        for k in (1, 2):  # above half the sample rate, vibration shows up at its distance from a multiple of the rate
+            if any(
+                k * mid > rate / 2 and k * (hi - lo) <= 0.1 * rate and abs(abs(k * mid - rate * round(k * mid / rate)) - hz)
+                <= k * (hi - lo) / 2 + near
+                for lo, mid, hi in speeds
+            ):
+                notes.append(f"could be {'' if k == 1 else '2 times '}motor speed, seen at a wrong, lower frequency")
+                break
     if own and abs(hz - own) <= max(1.5 * step, 0.1 * own):
         notes.append("close to the autopilot's own FFT result")
     if not speeds:
         notes.append("could be a motor, propeller or frame vibration; motor speed was not recorded")
+    elif not notes and wide:
+        notes.append("motor speed changed too much in flight to compare this peak with it")
+    elif not notes and any(hi > rate / 2 for _, _, hi in speeds):
+        notes.append("motor speed was above what these records can show, so this peak cannot be compared with it")
     elif not notes:
         notes.append("does not match the measured motor speed; the frame or a loose part could cause it")
     text = "; ".join(notes)
@@ -238,7 +260,7 @@ def _spectrum(f, id, kind, name, source, rate, starts, windows, cells, speeds, o
     freqs = np.arange(1, size // 2 + 1) * rate / size
     level = db(power.mean(0))
     peaks = [
-        {"axis": ax, "hz": round(hz, 1), "level": round(v, 1), "note": _peak_note(hz, freqs[0], speeds, own)}
+        {"axis": ax, "hz": round(hz, 1), "level": round(v, 1), "note": _peak_note(hz, freqs[0], rate, speeds, own)}
         for ax, row in zip("xyz", level)
         for hz, v in find_peaks(freqs, row)
     ]

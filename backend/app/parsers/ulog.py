@@ -1,7 +1,7 @@
 """PX4 ULog files (.ulg), old and new topic names.
 
 pyulog reads the file. It trusts the file in several places, so it runs behind the guards in _Reader and _Limited.
-Column meanings come from the msg/ folder of PX4 1.6, 1.9, 1.11, 1.13, 1.14 and 1.16.
+Column meanings come from the msg/ folder of PX4 1.6, 1.9, 1.11, 1.13, 1.14, 1.16 and the main branch of 2026.
 """
 import contextlib
 import io
@@ -16,15 +16,20 @@ from pyulog import ULog
 from pyulog.libevents_parse.parser import Parser
 
 from .. import px4
-from .log import VEHICLE_TYPES, Columns, Log, LogError, changes, degrees_from_quaternion, hold
+from .log import SMOOTHED, VEHICLE_TYPES, Columns, Log, LogError, changes, degrees_from_quaternion, hold, temperature
 
 # Topics with a state: the first record can be older than the log and is still true when the log starts.
-STATES = {"vehicle_status", "vehicle_land_detected", "home_position", "failsafe_flags", "estimator_selector_status"}
-TOPICS = STATES | {
+STATES = {"vehicle_status", "vehicle_land_detected", "home_position", "failsafe_flags", "estimator_selector_status",
+          "failure_detector_status"}
+# Test ratio -> the measurements behind it, and the setting that switches each on: (topic, parameter, its bit).
+AIDS = {"SV": (("gnss_vel", "EKF2_GPS_CTRL", 4), ("ev_vel", "EKF2_EV_CTRL", 4)),
+        "SP": (("gnss_pos", "EKF2_GPS_CTRL", 1), ("ev_pos", "EKF2_EV_CTRL", 1)),
+        "SM": (("mag", "", 0), ("gnss_yaw", "EKF2_GPS_CTRL", 8), ("ev_yaw", "EKF2_EV_CTRL", 8))}
+TOPICS = STATES | {f"estimator_aid_src_{a[0]}" for x in AIDS.values() for a in x} | {
     "vehicle_attitude", "vehicle_attitude_setpoint", "vehicle_angular_velocity", "vehicle_rates_setpoint", "vehicle_gps_position",
     "sensor_gps", "vehicle_global_position", "vehicle_local_position", "vehicle_local_position_setpoint", "vehicle_air_data",
     "battery_status", "system_power", "sensor_combined", "vehicle_magnetometer", "actuator_outputs", "actuator_motors",
-    "esc_status", "estimator_status",
+    "esc_status", "estimator_status", "estimator_status_flags",
     "estimator_local_position", "estimator_innovations", "ekf2_innovations", "vehicle_imu_status", "navigator_mission_item",
                    "event"}
 MAX_FIELDS = 20_000
@@ -107,11 +112,12 @@ def parse(path) -> Log:
             raise
         except Exception as e:  # pyulog can fail in many ways on a damaged file
             raise LogError(f"The log is too damaged to read ({type(e).__name__}).") from e
-        texts, events = _texts(u), None
-        with contextlib.suppress(Exception):  # the event descriptions are extra; the log is still useful without them
-            events = _events(u)
+        texts, (events, unexplained) = _texts(u), _events(u)
     with np.errstate(all="ignore"):  # damaged numbers overflow
-        return _convert(u, texts, events, file)
+        log = _convert(u, texts, events, file)
+    if unexplained:
+        log.warnings.append(f"This log has no usable description of {unexplained:,} of its PX4 events. They are listed by number.")
+    return log
 
 
 # --- messages ---------------------------------------------------------------------------------
@@ -145,24 +151,31 @@ def _definitions(u) -> Parser | None:
     return parser
 
 
-def _events(u) -> list[tuple[int, int, str]] | None:
-    """PX4 events (1.12 and newer) as text, or None when the log cannot explain them."""
-    found = [d for d in u.data_list if d.name == "event"]
-    parser = _definitions(u) if found else None
-    if parser is None:
-        return None
-    d, out = found[0].data, []
+def _events(u) -> tuple[list[tuple[int, int, str]], int]:
+    """PX4 events (1.12 and newer) as text, and the number of those that the log cannot explain."""
+    found = [d.data for d in u.data_list if d.name == "event" and {"timestamp", "id", "log_levels"} <= d.data.keys()]
+    if not found:
+        return [], 0
+    parser, d, out, unexplained = None, max(found, key=lambda d: len(d["id"])), [], 0
+    with contextlib.suppress(Exception):  # the descriptions can be damaged
+        parser = _definitions(u)
     args = [d[k] for i in range(64) if (k := f"arguments[{i}]") in d]
-    for i in range(min(len(d["id"]), MAX_TEXTS)):
-        level = int(d["log_levels"][i]) >> 4 & 15
-        if level >= 7:  # debug and protocol
+    # Two levels in one byte: the first is for the log, the second for the ground station. Some failsafes are severe only in the second.
+    logged, shown = d["log_levels"].astype(int) >> 4 & 15, d["log_levels"].astype(int) & 15
+    worst = np.minimum(logged, shown)
+    for i in np.sort(np.argsort(worst, kind="stable")[:MAX_TEXTS]).tolist():  # the worst first, in case there are too many
+        at, number, level, e = int(d["timestamp"][i]), int(d["id"][i]), int(logged[i]), None
+        if worst[i] >= 7:  # debug and protocol
             continue
-        e = parser.parse(int(d["id"][i]), bytes(int(a[i]) for a in args))
+        with contextlib.suppress(Exception):
+            e = parser.parse(number, bytes(int(a[i]) for a in args)) if parser else None
+            e = e and (e.group(), e.message()[:300])
         if e is None:
-            out.append((int(d["timestamp"][i]), level, f"Event {int(d['id'][i])} (no description in the log)"))
-        elif e.group() == "default":
-            out.append((int(d["timestamp"][i]), level, e.message()[:300]))
-    return out
+            unexplained += 1
+            out.append((at, int(worst[i]), px4.unexplained(number, int(worst[i]))))
+        elif e[0] == "default" and level < 7:
+            out.append((at, level, e[1]))
+    return out, unexplained
 
 
 # --- conversion -------------------------------------------------------------------------------
@@ -232,10 +245,10 @@ def _convert(u, texts, events, file) -> Log:
     if not np.isfinite(home_alt).any():
         home_t, home_alt = np.array([]), np.array([])
     section("position", _position, topics, pick, warnings, vehicle, home_t, home_alt, home)
-    section("power", _power, topics, pick)
+    section("power", _power, topics, pick, warnings)
     section("sensor", _sensors, topics, pick, version, bool(named))
     section("motor output", _outputs, topics)
-    section("estimator", _estimator, topics, pick, version)
+    section("estimator", _estimator, topics, pick, version, params)
 
     out_events = section("status", _status, ts, status, version, bool(named))
     if params:
@@ -257,8 +270,9 @@ def _convert(u, texts, events, file) -> Log:
                               and armed["ArmState"][:k][-1]
                               or armed is not None
                               and (armed["ArmState"][(armed["t"] > t - 1) & (armed["t"] <= t + 1)] > 0).any())
-    if events:
-        texts = sorted([m for m in texts if not m[2].endswith("\t")] + events)
+    if events:  # PX4 also logs an event as a text that ends with a tab. Keep that one when the event has no description.
+        known = np.array([e[0] for e in events if not px4.UNEXPLAINED.match(e[2])], float)
+        texts = sorted([m for m in texts if not m[2].endswith("\t") or not (np.abs(known - m[0]) < 1e5).any()] + events)
     messages = []
     for us, level, text in texts:
         t, text = us / 1e6 - lo, " ".join(text.split())
@@ -369,6 +383,8 @@ def _position(c, first, topics, pick, warnings, vehicle, home_t, home_alt, home)
     if "lat" in p and "alt" in p:
         cols = pick("vehicle_global_position", p, Lat="lat", Lng="lon", Alt="alt")
         cols["RelHomeAlt"] = p["alt"] - hold(home_t, home_alt, t, np.inf), "vehicle_global_position.alt"
+        for names, k in ((("Lat", "Lng"), "lat_lon_valid"), (("Alt", "RelHomeAlt"), "alt_valid")):  # 1.16: published even when invalid
+            cols |= {n: (_known(cols[n][0], p[k] == 0), cols[n][1]) for n in names if k in p and cols[n]}
         c.add("POS", t, cols)
     if "lat" in home and "valid_hpos" in home:
         ok = (home["valid_hpos"] > 0) & ((home["lat"] != 0) | (home["lon"] != 0))
@@ -419,7 +435,7 @@ def _position(c, first, topics, pick, warnings, vehicle, home_t, home_alt, home)
             warnings.append("Only the mission items that the vehicle worked on are in this log, not the whole mission.")
 
 
-def _power(c, first, topics, pick) -> None:
+def _power(c, first, topics, pick, warnings) -> None:
     packs = list(topics.get("battery_status", {}).values())
     packs = [p for p in packs if p[1].get("connected", np.ones(1)).any()] or packs
     for i, (t, b) in enumerate(packs[:4]):
@@ -435,7 +451,7 @@ def _power(c, first, topics, pick) -> None:
         if "CurrTot" in cols and not (np.nan_to_num(cols["Curr"][0]) if "Curr" in cols else np.zeros(1)).any():
             del cols["CurrTot"]  # nothing measured the current
         if "temperature" in b:
-            cols["Temp"] = _known(b["temperature"], b["temperature"] == 0), "battery_status.temperature"
+            cols["Temp"] = temperature(b["temperature"], warnings), "battery_status.temperature"
         c.add("BAT", t, cols, I=i)
         cells = {f"V{k + 1}": b[f"voltage_cell_v[{k}]"] for k in range(14) if f"voltage_cell_v[{k}]" in b}
         cells = {k: v for k, v in cells.items() if (v > 0).any()}
@@ -498,15 +514,57 @@ def _outputs(c, first, topics) -> None:
         c.add("ESC", t, cols, I=i)
 
 
-def _estimator(c, first, topics, pick, version) -> None:
+def _aid(topics, params, col, core):
+    """(times, test ratio, topic) of the measurements that the EKF took or refused, not smoothed, or None.
+
+    estimator_status leaves out a measurement while the EKF does not use it, also when it keeps refusing it.
+    """
+    found = []
+    for name, setting, bit in AIDS[col]:
+        t, a = topics.get(topic := f"estimator_aid_src_{name}", {}).get(core, (None, {}))
+        ratios = [v.astype(float) for k, v in a.items() if re.fullmatch(r"test_ratio(\[\d\])?", k)]
+        off = params.get("EKF2_MAG_TYPE") in (5, 6) if name == "mag" else not int(params.get(setting, bit)) & bit
+        if off or not ratios or not {"fused", "innovation_rejected"} <= a.keys():
+            continue
+        v, refused = np.sqrt(np.max(ratios, axis=0)), a["innovation_rejected"] > 0
+        v = np.where(refused | (a["fused"] > 0) & (v <= 1), v, np.nan)  # neither: the EKF did not look at it
+        if np.isfinite(v).any():
+            found.append((t, v, topic))
+    if len(found) > 1:
+        t = found[0][0]
+        return t, np.fmax.reduce([_highest(*x[:2], t) for x in found]), found[0][2]
+    return found[0] if found else None
+
+
+def _highest(t_ref, v, t):
+    """The highest value since the time before, for each `t`, or the last one from up to 1.5 s before."""
+    out, i = hold(t_ref, v, t, 1.5), np.searchsorted(t, t_ref)
+    k = (i < len(t)) & (t[np.minimum(i, len(t) - 1)] - t_ref < 1.5)
+    np.fmax.at(out, i[k], v[k])
+    return out
+
+
+def _estimator(c, first, topics, pick, version, params) -> None:
     tp, choice = first("estimator_selector_status")
+    if "estimator_status" in topics:
+        c.origin["XKF4"] = "estimator_status"
     for i, (t, s) in list(topics.get("estimator_status", {}).items())[:4]:
         cols = pick("estimator_status", s, SV="vel_test_ratio", SP="pos_test_ratio", SH="hgt_test_ratio",
                     SM=("mag_test_ratio", "hdg_test_ratio"), SVT="tas_test_ratio")
-        # these versions logged a position ratio in the height field (EstimatorInterface, ECL 1.11)
-        if (1, 11) <= version < (1, 13):
+        if version == (1, 11):  # logged a position ratio in the height field (Ekf::get_innovation_test_status of its ECL)
             cols["SH"] = None
-        cols = {k: (_known(v[0], v[0] <= 0), v[1]) for k, v in cols.items() if v}  # zero means that the sensor was not used
+        # Version 1.16 began to smooth the ratios with 0.5 s and cap them at 2. It also renamed this field.
+        smoothed = "hdg_test_ratio" in s
+        cols = {k: (_known(v[0], ~(v[0] > 0)), v[1] + SMOOTHED * smoothed) for k, v in cols.items() if v}  # zero: not used
+        for k in AIDS:
+            if (smoothed or k not in cols or not np.isfinite(cols[k][0]).any()) and (a := _aid(topics, params, k, i)):
+                cols[k] = _highest(*a[:2], t), f"{a[2]}.test_ratio"
+        tf, flags = topics.get("estimator_status_flags", {}).get(i, (None, {}))
+        if "cs_inertial_dead_reckoning" in flags:
+            cols["Dead"] = hold(tf, flags["cs_inertial_dead_reckoning"], t, 3), "estimator_status_flags.cs_inertial_dead_reckoning"
+        if {"cs_mag", "cs_mag_hdg", "cs_mag_3d"} <= flags.keys():
+            field_only = (flags["cs_mag"] > 0) & (flags["cs_mag_hdg"] == 0) & (flags["cs_mag_3d"] == 0)
+            cols["MagF"] = hold(tf, field_only, t, 3), "estimator_status_flags.cs_mag"
         if "primary_instance" in choice:
             cols["PI"] = hold(tp, choice["primary_instance"], t, np.inf), "estimator_selector_status.primary_instance"
         c.add("XKF4", t, cols, C=i)
@@ -570,4 +628,12 @@ def _status(c, first, t, s, version, known) -> list[dict]:
         c.add("FDET", t, {"Bits": (bits.astype(float), "vehicle_status.failure_detector_status")})
         events += px4.flag_events(t, bits, armed, px4.FAILURES_8BIT if bits.dtype.itemsize == 1 else px4.FAILURES_16BIT,
                                   "vehicle_status.failure_detector_status")
+    else:  # from version 1.18 only in a topic of its own
+        td, d = first("failure_detector_status")
+        names = {i: k for i, k in enumerate(px4.FAILURE_FLAGS) if k in d}
+        if names:
+            bits = sum((d[k] > 0).astype(int) << i for i, k in names.items())
+            c.add("FDET", td, {"Bits": (bits, "failure_detector_status.fd_*")})
+            events += px4.flag_events(td, bits, hold(t, armed, td, np.inf) == 1, {i: px4.FAILURE_FLAGS[k] for i, k in names.items()},
+                                      "failure_detector_status")
     return events

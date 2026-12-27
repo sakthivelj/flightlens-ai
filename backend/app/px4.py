@@ -36,6 +36,10 @@ FAILURES = {0: "roll angle limit exceeded", 1: "pitch angle limit exceeded", 2: 
             3: "external failure trigger", 4: "an ESC did not arm"}
 FAILURES_8BIT = {**FAILURES, 5: "high wind", 6: "battery failure", 7: "propeller imbalance"}
 FAILURES_16BIT = {**FAILURES, 5: "battery failure", 6: "propeller imbalance", 7: "motor failure"}
+# Fields of the topic failure_detector_status, up to 1.17 and in newer versions.
+FAILURE_FLAGS = {"fd_roll": FAILURES[0], "fd_pitch": FAILURES[1], "fd_alt": FAILURES[2], "fd_ext": FAILURES[3],
+                 "fd_arm_escs": FAILURES[4], "fd_battery": "battery failure", "fd_imbalanced_prop": "propeller imbalance",
+                 "fd_motor": "motor failure", "fd_tilt": "tilt angle limit exceeded", "fd_rate": "rotation rate limit exceeded"}
 
 # Flags that say something about a failsafe. Others, such as "no mission loaded", are set in most healthy flights.
 FLAGS = {
@@ -60,6 +64,12 @@ FAILSAFE_TEXT = re.compile(r"failsafe (?:enabled|activated|warning|mode activate
 STOP_TEXT = re.compile(r"kill[- ]switch engaged|\bkill engaged|flight terminat(?:ed|ion active)|"
                        r"critical failure detected: |shutting system down", re.I)
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
+LEVELS = ("emergency", "alert", "critical", "error", "warning", "notice", "information")
+UNEXPLAINED = re.compile(r"Event \d+, level (\w+) \(no description in the log\)$")
+
+
+def unexplained(number: int, level: int) -> str:
+    return f"Event {number}, level {LEVELS[level]} (no description in the log)"
 
 
 def nav_state(number: int, version: tuple[int, int]) -> str:
@@ -282,7 +292,8 @@ def _lossy(f) -> bool:
     return f.log.lossy
 
 
-@rule("PX4-FS-001", "Failsafes (PX4)", "failsafe", ("FSAF.On", "MSG"), "", 0.0, SAFETY_DOC, "altitude", any_length=True)
+@rule("PX4-FS-001", "Failsafes (PX4)", "failsafe", ("FSAF.On", "MSG"), "", 0.0, SAFETY_DOC, "altitude",
+      version="1.1", any_length=True)
 def failsafes(f):
     """Counts failsafes recorded while armed. The conditions listed were set at that moment; they are not a proven cause."""
     hits = f.while_armed("failsafe")
@@ -292,6 +303,9 @@ def failsafes(f):
                         "The autopilot reported a failsafe.", f"{len(hits)} failsafe records.", "high",
                         [(": ".join(filter(None, (e["title"], e["detail"]))), e["t"], e["source"]) for e in hits[:12]],
                         inspection=["Find out why the failsafe triggered before the next flight."])
+    if (n := sum(bool(m) and m[1] in LEVELS[:5] for e in f.while_armed() if (m := UNEXPLAINED.match(e["title"])))):
+        return R.insufficient(f"This log has no description of {n} of its PX4 events of warning level or worse. One may be a failsafe.",
+                              "the descriptions of the PX4 events")
     x = f.log.get("FSAF", "On")
     if not x:
         return R.insufficient("This log does not record the failsafe state. No failsafe message was found.", "FSAF.On")
@@ -308,7 +322,7 @@ def failsafes(f):
 
 
 @rule("PX4-FLT-001", "Loss of control, kill switch and termination", "flight", ("FDET.Bits", "MSG"), "", 0.0,
-      CODE + "src/modules/commander/failure_detector/FailureDetector.cpp", "altitude", any_length=True)
+      CODE + "src/modules/commander/failure_detector/FailureDetector.cpp", "altitude", version="1.1", any_length=True)
 def loss_of_control(f):
     """PX4 has no crash check. Its failure detector watches the roll and pitch angle, so other crashes do not appear here."""
     hits = [e for e in f.while_armed() if e["kind"] == "crash" or e["title"].startswith("Failure detector: ")
@@ -329,16 +343,17 @@ def loss_of_control(f):
                               "FDET.Bits")
     if (partly := _partly(x["t"], f.armed or f.window, "FDET.Bits")):
         return R.insufficient("No loss of control was recorded, but the records cover only part of the flight.", partly)
-    if not (f.param("FD_FAIL_R") or f.param("FD_FAIL_P")):
+    if not any((f.param(n) or 0) > 0 for n in ("FD_FAIL_R", "FD_FAIL_P", "FD_TILT_ERROR")):  # the last one from version 1.18
         return R.insufficient("The angle limits of PX4's failure detector are off or not in the log, "
                               "so a loss of control cannot be ruled out.",
-                              "FD_FAIL_R and FD_FAIL_P")
+                              "FD_FAIL_R and FD_FAIL_P, or FD_TILT_ERROR")
     return R.Result("normal", "The autopilot did not record a loss of control.",
                     "The failure detector stayed clear. This does not prove that there was no crash.",
                     "medium")
 
 
-@rule("PX4-ERR-001", "Errors reported by PX4", "sensors", ("MSG",), "", 0.0, LOGGING_DOC, None, any_length=True)
+@rule("PX4-ERR-001", "Errors reported by PX4", "sensors", ("MSG",), "", 0.0, LOGGING_DOC, None, version="1.1",
+      any_length=True)
 def errors(f):
     """Uses the level that PX4 gave each message. Some error level messages have no effect on the flight."""
     hits = f.while_armed("error")

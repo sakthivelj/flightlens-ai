@@ -11,7 +11,8 @@ import numpy as np
 from pymavlink.dialects.v20.ardupilotmega import mavlink_map
 
 from .. import px4
-from .log import VEHICLE_TYPES, Columns, Log, LogError, changes, degrees_from_quaternion, hold
+from .log import (MAYBE_SMOOTHED, SMOOTHED, VEHICLE_TYPES, Columns, Log, LogError, changes, degrees_from_quaternion, ekf_family, hold,
+                  temperature)
 
 # Years 2001 to 2100 in microseconds start with a zero byte and 0x03 to 0x0e. Then the start byte of MAVLink 1 or 2.
 PACKET = re.compile(rb"\x00[\x03-\x0e].{6}[\xfd\xfe]", re.S)
@@ -185,13 +186,13 @@ def _convert(p: _Packets) -> Log:
             git_hash = raw.decode()
 
     _motion(c, msg, firmware, px)
-    _power(c, msg)
+    _power(c, msg, ours, warnings)
     _sensors(c, msg, ours, version[1] if version and px else (0, 0))
-    _estimator(c, msg, params if ours else {})
-    _mission(c, p, me, px)
+    _estimator(c, msg, params if ours else {}, px, version[1] if version else (0, 0))
+    armed = (h["base_mode"] & 128) > 0
+    _mission(c, p, me, px, k[mine][armed][-1] if armed.any() else len(p.id), warnings)
 
     texts = _texts(*msg["STATUSTEXT"])
-    armed = (h["base_mode"] & 128) > 0
     events = _status(c, t, h, armed, msg["EXTENDED_SYS_STATE"], firmware, px)
     tables, lo, duration, dropped = c.finish()
     messages = []
@@ -280,7 +281,7 @@ def _motion(c, msg, firmware, px) -> None:
     c.add("CTUN", t, {"ThO": (v["throttle"] * (1.0 if firmware == "ArduPlane" else 0.01), "VFR_HUD.throttle")})
 
 
-def _power(c, msg) -> None:
+def _power(c, msg, ours, warnings) -> None:
     t, b = msg["BATTERY_STATUS"]
     cells = np.concatenate([b["voltages"], b["voltages_ext"]], 1).astype(float) if len(t) else np.zeros((0, 14))
     cells[(cells == 0) | (cells == 65535)] = np.nan
@@ -289,13 +290,14 @@ def _power(c, msg) -> None:
         for i, number in enumerate(np.unique(b["id"])[:4].tolist()):
             k = b["id"] == number
             x, cur = b[k], b["current_battery"][k]
+            i = number if ours else i  # ArduPilot sends the number of the monitor, which also names its settings
             current = _known(cur, cur == -1, 0.01)
             c.add("BAT", t[k], {
                 "Volt": (volt[k], "BATTERY_STATUS.voltages"), "Curr": (current, "BATTERY_STATUS.current_battery"),
                 "CurrTot": (_known(x["current_consumed"], x["current_consumed"] == -1), "BATTERY_STATUS.current_consumed")
                 if (np.nan_to_num(current) != 0).any() else None,
                 "RemPct": (_known(x["battery_remaining"], x["battery_remaining"] < 0), "BATTERY_STATUS.battery_remaining"),
-                "Temp": (_known(x["temperature"], (x["temperature"] == 32767) | (x["temperature"] == 0), 0.01),
+                "Temp": (temperature(_known(x["temperature"], x["temperature"] == 32767), warnings, 0.01),
                          "BATTERY_STATUS.temperature")}, I=i)
             v = cells[k]
             used = np.flatnonzero(np.isfinite(v).any(0))
@@ -355,9 +357,9 @@ def _sensors(c, msg, ours, px_version) -> None:
                       I=first + j)
 
 
-def _estimator(c, msg, params) -> None:
+def _estimator(c, msg, params, px, version) -> None:
     """The ratios have the meaning of XKF4: the square root of the test ratio, so 1 is where a measurement is refused."""
-    p = {1: "EKF", 2: "NKF"}.get(params.get("AHRS_EKF_TYPE"), "XKF")
+    p = ekf_family(params) or "XKF"
     t, e = msg["EKF_STATUS_REPORT"]
     names = {"SV": "velocity_variance", "SP": "pos_horiz_variance", "SH": "pos_vert_variance", "SM": "compass_variance",
              "SVT": "airspeed_variance"}
@@ -365,17 +367,42 @@ def _estimator(c, msg, params) -> None:
     if not len(t):
         (t, e), src = msg["ESTIMATOR_STATUS"], "ESTIMATOR_STATUS"
         names = {"SV": "vel_ratio", "SP": "pos_horiz_ratio", "SH": "pos_vert_ratio", "SM": "mag_ratio", "SVT": "tas_ratio"}
-    c.add(p + "4", t, {n: (_known(e[f], ~(e[f] > 0)), f"{src}.{f}") for n, f in names.items()})  # zero: this sensor was not used
+    if px and version == (1, 11):  # see ulog.py
+        del names["SH"]
+    note = "" if not px or (0, 0) < version < (1, 16) else SMOOTHED if version > (0, 0) else MAYBE_SMOOTHED
+    c.add(p + "4", t, {n: (_known(e[f], ~(e[f] > 0)), f"{src}.{f}{note}") for n, f in names.items()})  # zero: this sensor was not used
     t, l = msg["LOCAL_POSITION_NED"]
     c.add(p + "1", t, {n: (l[f].astype(float), f"LOCAL_POSITION_NED.{f}") for n, f in
                        (("PN", "x"), ("PE", "y"), ("PD", "z"), ("VN", "vx"), ("VE", "vy"), ("VD", "vz"))})
 
 
-def _mission(c, p, me, px) -> None:
-    """Mission items in both directions: read back from the vehicle, or sent to it."""
-    for name in MISSION:
+def _mission(c, p, me, px, last_armed, warnings) -> None:
+    """The items of one mission transfer, read back from the vehicle or sent to it: the last one before the final disarming.
+
+    A shorter new mission does not replace all items of the old one, so the transfers must not be mixed.
+    """
+    def rows(name):
         t, m, k = p.get(name)
-        ok = (m["mission_type"] == 0) & ((p.sys[k] == me[0]) & (p.comp[k] == me[1]) | (m["target_system"] == me[0]))
+        mine = (p.sys[k] == me[0]) & (p.comp[k] == me[1])
+        ok = np.isin(m["mission_type"], (0, 255) if name == "MISSION_CLEAR_ALL" else (0,)) & (mine | (m["target_system"] == me[0]))
+        return t[ok], m[ok], k[ok], mine[ok]
+
+    items = {name: rows(name) for name in MISSION}
+    at = np.sort(np.concatenate([x[2] for x in items.values()]))
+    _, m, counted, mine = rows("MISSION_COUNT")
+    later = np.searchsorted(at, np.append(counted[1:], len(p.id))) - np.searchsorted(at, counted)
+    use = ~mine | (later > 0)  # a vehicle can be asked for the number alone
+    starts = np.concatenate([counted[use], rows("MISSION_CLEAR_ALL")[2]])
+    sizes = np.concatenate([m["count"][use].astype(int), np.zeros(len(starts) - use.sum(), int)])[np.argsort(starts)]
+    starts, first, stop = np.sort(starts), 0, len(p.id)
+    if len(starts):
+        i = max(np.searchsorted(starts, last_armed, "right") - 1, 0)
+        first, stop = starts[i], np.append(starts, stop)[i + 1]
+        got = len(np.unique(np.concatenate([x[1]["seq"][(x[2] > first) & (x[2] < stop)] for x in items.values()])))
+        if got < sizes[i]:
+            warnings.append(f"Only {got} of {sizes[i]} mission items were received, so the planned route is not complete.")
+    for name, (t, m, k, _) in items.items():
+        ok = (k >= first) & (k < stop)
         t, m = t[ok], m[ok]
         scale = 1e-7 if name.endswith("INT") else 1.0
         lat, lon = m["x"] * scale, m["y"] * scale
