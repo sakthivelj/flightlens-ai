@@ -1,13 +1,19 @@
 "use client";
 
 import Link from "next/link";
-import { CircleCheck, CircleDashed, CircleX } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { CircleCheck, CircleDashed, CircleX, Rotate3d, SearchAlert } from "lucide-react";
 import { Findings } from "@/components/findings";
 import { OLD_ANALYSIS, Origin } from "@/components/origin";
-import { Alert, Metrics, Section, StatusLabel } from "@/components/status";
+import { Alert, Metrics, Section, STATUS, StatusLabel } from "@/components/status";
+import { SystemBoard } from "@/components/system-board";
 import { TimeButton } from "@/components/time-button";
+import { Button } from "@/components/ui/button";
 import { bySeverity, fmtValue } from "@/lib/flight";
-import { useAnalysis } from "@/lib/store";
+import { useAnalysis, useTime } from "@/lib/store";
+import { headline, leadIncident, stateOf, SYSTEMS } from "@/lib/systems";
+
+const link = "text-primary underline underline-offset-4";
 
 const COVERAGE = {
   available: { label: "Available", icon: CircleCheck, color: "text-normal" },
@@ -16,15 +22,51 @@ const COVERAGE = {
 };
 
 export default function OverviewPage() {
-  const { source, overview, score, coverage, findings, limitations, incidents, engine_version } = useAnalysis().analysis;
-  const count = (s: string) => findings.filter((f) => f.status === s).length;
-  const [critical, warning] = [count("critical"), count("warning")];
+  const { id, analysis, old } = useAnalysis();
+  const { source, overview, score, coverage, findings, limitations, incidents, engine_version, mission } = analysis;
+  const router = useRouter();
+  const base = `/flights/${id}`;
+  const lead = leadIncident(incidents);
+  const top = headline(analysis);
+  const LeadIcon = STATUS[top.status].icon;
+  const replay = (t: number) => {
+    useTime.getState().jump(Math.max(0, t - 10));
+    router.push(`${base}/replay`);
+  };
   return (
     <>
-      <p className="text-lg">
-        <b>{critical} critical</b> and <b>{warning} {warning === 1 ? "warning" : "warnings"}</b>{incidents.length > 0 && <>, <b>{incidents.length} {incidents.length === 1 ? "incident" : "incidents"}</b></>}.
-        {" "}Score {score.value === null ? "not available" : `${score.value} out of 100`}, data coverage {coverage.percent}%.
-      </p>
+      <div className="grid items-start gap-x-12 gap-y-6 xl:grid-cols-[1fr_auto]">
+        <div className="grid gap-3">
+          <h1 className="flex max-w-[32ch] gap-3 text-3xl text-balance sm:text-4xl">
+            <LeadIcon className={`mt-1 size-8 shrink-0 ${STATUS[top.status].color}`} aria-label={STATUS[top.status].label} />
+            <span>{top.text}</span>
+          </h1>
+          {lead ? <p className="max-w-prose text-base">{lead.summary}</p>
+            : <p className="max-w-prose text-base">{old ? OLD_ANALYSIS : incidents.length
+              ? `No critical incident or warning was detected. ${incidents.length} ${incidents.length === 1 ? "incident is" : "incidents are"} listed below for information.`
+              : "No incident was detected. This does not prove that nothing happened."}</p>}
+          {lead && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button onClick={() => replay(lead.t)}><Rotate3d />Replay from 10 s before</Button>
+              <Button asChild variant="outline"><Link href={`${base}/incidents#${lead.id}`}><SearchAlert />Investigate</Link></Button>
+              <Origin confirmed={lead.confirmed} />
+            </div>
+          )}
+        </div>
+        <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-4 gap-y-1 rounded-sm border bg-card p-4 xl:min-w-72">
+          <dt className="text-muted-foreground">Diagnostic score</dt>
+          <dd className="text-right">{score.value === null ? <span className="text-unknown italic">Not scored</span> : <><b className="text-2xl">{fmtValue(score.value)}</b> of 100</>}</dd>
+          <dt className="text-muted-foreground">Checks made</dt>
+          <dd className="text-right"><b>{score.checks_evaluated}</b> of {score.checks_total}</dd>
+          <dt className="text-muted-foreground">Data coverage</dt>
+          <dd className="text-right"><b>{fmtValue(coverage.percent)}</b> %</dd>
+        </dl>
+      </div>
+
+      <section className="grid gap-3">
+        <h2 className="sr-only">State of each system</h2>
+        <SystemBoard tiles={SYSTEMS.map(({ label, categories, path }) => ({ label, href: base + path, ...stateOf(findings, categories) }))} />
+      </section>
 
       {source.warnings.length > 0 && (
         <Alert status="warning">
@@ -33,9 +75,18 @@ export default function OverviewPage() {
         </Alert>
       )}
 
-      <Incidents />
+      {incidents.length > (lead ? 1 : 0) && <WhatHappened />}
 
-      <Findings items={findings} />
+      <Findings items={findings} details={false} />
+
+      <Section title="Flight summary"><Metrics items={overview} /></Section>
+
+      {mission.items.length > 0 && (
+        <p>
+          The autopilot stored a mission with {mission.items.length} {mission.items.length === 1 ? "item" : "items"}{mission.flown.length || !mission.known ? "" : ", which was not flown in this log"}.{" "}
+          <Link href={`${base}/mission`} className={link}>Open the mission</Link>
+        </p>
+      )}
 
       <div className="grid items-start gap-8 xl:grid-cols-2">
         <Section title="Diagnostic score">
@@ -46,7 +97,7 @@ export default function OverviewPage() {
                 : <><span className="text-4xl font-bold">{fmtValue(score.value)}</span> <span className="text-muted-foreground">out of 100</span></>}
             </p>
             <p>{score.checks_evaluated} of {score.checks_total} checks could be evaluated with this log.</p>
-            <details open>
+            <details>
               <summary className="font-bold text-primary">How it is calculated</summary>
               <div className="mt-2 grid gap-3">
                 <p>{score.explanation}</p>
@@ -69,7 +120,7 @@ export default function OverviewPage() {
 
         <Section title="Data coverage">
           <div className="grid gap-3 rounded-sm border bg-card p-4">
-            <p><b className="text-xl">{fmtValue(coverage.percent)}%</b> of the data these checks can use is in this log. Coverage is not part of the score.</p>
+            <p><b className="text-xl">{fmtValue(coverage.percent)} %</b> of the data these checks can use is in this log. Coverage is not part of the score.</p>
             <ul className="divide-y border-t">
               {coverage.items.map((c) => {
                 const { label, icon: Icon, color } = COVERAGE[c.status];
@@ -84,8 +135,6 @@ export default function OverviewPage() {
           </div>
         </Section>
       </div>
-
-      <Section title="Flight summary"><Metrics items={overview} /></Section>
 
       {limitations.length > 0 && (
         <Section title="Limits of this analysis">
@@ -121,26 +170,26 @@ export default function OverviewPage() {
   );
 }
 
-/** The most severe incidents. The full investigation has its own page. */
-function Incidents() {
-  const { id, analysis: { incidents }, old } = useAnalysis();
+const SHOWN = 8;
+
+/** The incidents as the story of the flight: in order of time, and only the most severe ones when there are many. */
+function WhatHappened() {
+  const { id, analysis: { incidents } } = useAnalysis();
   const page = `/flights/${id}/incidents`;
-  const link = "text-primary underline underline-offset-4";
+  const shown = incidents.toSorted(bySeverity).slice(0, SHOWN).sort((a, b) => a.t - b.t);
   return (
-    <Section title={incidents.length ? `Incidents (${incidents.length})` : "Incidents"}>
-      {incidents.length === 0 ? <p>{old ? OLD_ANALYSIS : "No incident was detected. This does not prove that nothing happened."}</p> : (
-        <ul className="divide-y rounded-sm border bg-card">
-          {incidents.toSorted(bySeverity).slice(0, 3).map((i) => (
-            <li key={i.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 p-3">
-              <StatusLabel status={i.status} className="sm:w-28" />
-              <TimeButton t={i.t} />
-              <Link href={`${page}#${i.id}`} className={`min-w-0 font-bold break-words ${link}`}>{i.title}</Link>
-              <Origin confirmed={i.confirmed} className="text-xs" />
-            </li>
-          ))}
-        </ul>
-      )}
-      {incidents.length > 3 && <p><Link href={page} className={link}>Show all {incidents.length} incidents</Link></p>}
+    <Section title="What happened, in order">
+      <ol className="divide-y rounded-sm border bg-card">
+        {shown.map((i) => (
+          <li key={i.id} className="grid grid-cols-[5.5rem_1fr] items-center gap-x-4 gap-y-1 p-3 sm:grid-cols-[5.5rem_1fr_7.5rem_6rem]">
+            <TimeButton t={i.t} />
+            <Link href={`${page}#${i.id}`} className={`min-w-0 font-bold break-words ${link}`}>{i.title}</Link>
+            <StatusLabel status={i.status} className="col-start-2 sm:col-start-auto" />
+            <Origin confirmed={i.confirmed} className="col-start-2 text-xs sm:col-start-auto" />
+          </li>
+        ))}
+      </ol>
+      {incidents.length > SHOWN && <p>The {SHOWN} most severe are listed. <Link href={page} className={link}>Show all {incidents.length} incidents</Link></p>}
     </Section>
   );
 }

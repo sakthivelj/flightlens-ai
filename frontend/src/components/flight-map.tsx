@@ -64,7 +64,7 @@ export function FlightMap({ basemap, heading, className }: { basemap: boolean; h
         style: basemap ? BASEMAP : blank,
         attributionControl: basemap ? { compact: false } : false,
         cooperativeGestures: true,
-        ...(camera.current ?? { bounds, fitBoundsOptions: { padding: 48, maxZoom: 19 } }),
+        ...(camera.current ?? { bounds, fitBoundsOptions: { padding: 48, maxZoom: basemap ? 19 : 22 } }),
       });
       const m = map;
       m.addControl(new gl.NavigationControl());
@@ -159,7 +159,7 @@ export function FlightMap({ basemap, heading, className }: { basemap: boolean; h
 
 export const BasemapSwitch = ({ checked, onChange }: { checked: boolean; onChange: (on: boolean) => void }) => (
   <label className="flex max-w-prose items-start gap-2">
-    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-1 size-4 shrink-0 accent-primary" />
+    <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="mt-0.5 size-5 shrink-0 accent-primary" />
     <span>
       <b>Show background map.</b> Turning this on loads map tiles from OpenFreeMap, which tells that service
       the approximate area of this flight and your IP address. It is off each time you open this page.

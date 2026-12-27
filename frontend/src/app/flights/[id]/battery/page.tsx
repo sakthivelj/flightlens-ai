@@ -11,7 +11,7 @@ export default function BatteryPage() {
   const { battery, findings, charts } = useAnalysis().analysis;
   return (
     <>
-      <Section title="Battery"><Metrics items={battery} /></Section>
+      <Section title="Figures"><Metrics items={battery} /></Section>
       <Findings title="Battery checks" items={findings.filter((f) => relevant(f.category))} />
       <Section title="Charts"><Charts specs={charts.filter((c) => relevant(c.group))} /></Section>
     </>

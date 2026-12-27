@@ -74,7 +74,7 @@ export default function UploadPage() {
 
   return (
     <div className="mx-auto grid w-full max-w-2xl gap-5 px-4 py-8 sm:py-12">
-      <h1 className="text-2xl">Upload a flight log</h1>
+      <h1 className="text-3xl">Upload a flight log</h1>
       {busy ? (
         <div className="grid gap-3 rounded-md border bg-card p-5">
           <p className="font-bold break-all">{upload.name}</p>
@@ -96,7 +96,7 @@ export default function UploadPage() {
           className={cn("grid justify-items-center gap-4 rounded-md border-2 border-dashed border-control bg-card px-5 py-14 text-center", dragging && "border-primary bg-raised")}
         >
           <FileUp className="size-8 text-primary" aria-hidden />
-          <p>Drop a flight log here, or choose a file.</p>
+          <p className="text-lg">Drop a flight log here, or choose a file.</p>
           <input
             ref={input} type="file" accept=".bin,.log,.ulg,.tlog" hidden
             onChange={(e) => { start(e.target.files?.[0]); e.target.value = ""; }}

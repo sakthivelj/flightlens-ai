@@ -25,7 +25,7 @@ export default function MotorsPage() {
   if (old) return <Alert status="insufficient_data">{OLD_ANALYSIS}</Alert>;
   return (
     <>
-      <Section title="Motors">
+      <Section title="Each motor">
         {note && <p className="max-w-prose">{note}</p>}
         {motors.length === 0 ? <Alert status="insufficient_data">No output can be tied to a motor in this log.</Alert> : (
           <div className="grid items-start gap-4 lg:grid-cols-[auto_1fr]">

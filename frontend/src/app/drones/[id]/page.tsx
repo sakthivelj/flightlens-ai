@@ -19,7 +19,7 @@ export default function DronePage() {
   if (!drone)
     return (
       <div className="mx-auto grid w-full max-w-xl gap-4 px-4 py-12">
-        <h1 className="text-2xl">This drone profile is not in this browser</h1>
+        <h1 className="text-3xl">This drone profile is not in this browser</h1>
         <p>Profiles are stored only in the browser where they were made.</p>
         <Button asChild className="justify-self-start"><Link href="/drones">All drones</Link></Button>
       </div>
@@ -47,6 +47,7 @@ function Profile({ drone }: { drone: Drone }) {
       points: measured.map((f) => ({
         id: f.id, name: f.filename, value: f.record!.values[key] ?? null,
         when: `${new Date(when(f)).toLocaleString()}${f.record!.started_at ? "" : " (upload time)"}${f.record!.firmware ? `, ${f.record!.firmware}` : ""}`,
+        apart: f.simulated || f.record!.basis === "armed",
         note: [f.simulated && "Simulated flight.", f.record!.basis === "armed" && "Includes armed time on the ground."].filter(Boolean).join(" "),
       })),
     })), [figures, measured, shown]);
@@ -54,7 +55,7 @@ function Profile({ drone }: { drone: Drone }) {
   return (
     <div className="mx-auto grid w-full max-w-6xl gap-8 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="min-w-0 text-2xl break-words">{drone.name}</h1>
+        <h1 className="min-w-0 text-3xl break-words">{drone.name}</h1>
         <AlertDialog>
           <AlertDialogTrigger asChild><Button variant="destructive">Delete profile</Button></AlertDialogTrigger>
           <AlertDialogContent>
@@ -91,6 +92,12 @@ function Profile({ drone }: { drone: Drone }) {
                 {groups.map(([g, label]) => <option key={g} value={g}>{label}</option>)}
               </select>
             </label>
+            <ol className="grid list-decimal gap-1 pl-6" aria-label="The flights in the graphs">
+              {trends[0]?.points.map((p) => (
+                <li key={p.id}><span className="break-all">{p.name}</span>, <span className="text-muted-foreground">{p.when}{p.note && `. ${p.note}`}</span></li>
+              ))}
+            </ol>
+            {trends[0]?.points.some((p) => p.apart) && <p>A diamond marks a simulated flight, or one whose figures include time on the ground. It is not joined to the other flights.</p>}
             <div className="grid gap-4 md:grid-cols-2">
               {trends.map((t) => <Trend key={t.key} label={t.label} unit={t.unit} points={t.points} />)}
             </div>

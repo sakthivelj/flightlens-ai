@@ -11,7 +11,7 @@ import { TimeSlider } from "@/components/time-slider";
 import { TimeButton } from "@/components/time-button";
 import { Button } from "@/components/ui/button";
 import { Feed } from "@/lib/feed";
-import { clampRange, fmtT, isMarker, lastAt } from "@/lib/flight";
+import { clampRange, fmtT, isMarker, lastAt, modeAt } from "@/lib/flight";
 import { advance } from "@/lib/replay";
 import { useAnalysis, useSlowCursor, useTime } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -74,7 +74,8 @@ export default function ReplayPage() {
 
 /** The clock, its controls and the keyboard. Only this moves the shared time cursor during playback. */
 function Player({ direction, children }: { direction: React.RefObject<number>; children: React.ReactNode }) {
-  const { duration_s, events, incidents } = useAnalysis().analysis;
+  const { duration_s, events, incidents, modes } = useAnalysis().analysis;
+  const describe = useCallback((t: number) => modeAt(modes, t) ?? "Mode not logged", [modes]);
   const playing = useTime((s) => s.playing);
   const [speed, setSpeed] = useState(1);
   const [reverse, setReverse] = useState(false);
@@ -148,7 +149,7 @@ function Player({ direction, children }: { direction: React.RefObject<number>; c
   return (
     <div ref={box} className={cn("grid content-start gap-4", full && "overflow-y-auto bg-background p-4")}>
       <div className="grid gap-2 rounded-sm border bg-card p-3">
-        <TimeSlider label="Replay time" className="h-6 w-full accent-primary" />
+        <TimeSlider label="Replay time" max={duration_s} describe={describe} className="h-6 w-full accent-primary" />
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={toggle} className="w-24">{playing ? <><Pause />Pause</> : <><Play />Play</>}</Button>
           <Button variant="outline" aria-pressed={reverse} onClick={() => setReverse(!reverse)} className={reverse ? "border-primary bg-raised text-primary" : ""}><Rewind />Reverse{reverse && ": on"}</Button>

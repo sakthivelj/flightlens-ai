@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import { Alert } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useHistory } from "@/lib/store";
@@ -12,12 +11,12 @@ export default function DronesPage() {
   const [name, setName] = useState("");
   const taken = drones.some((d) => d.name.toLowerCase() === name.trim().toLowerCase());
   return (
-    <div className="mx-auto grid w-full max-w-4xl gap-5 px-4 py-8">
-      <h1 className="text-2xl">Drones</h1>
+    <div className="mx-auto grid w-full max-w-5xl gap-6 px-4 py-8 sm:py-10">
+      <h1 className="text-3xl">Drones</h1>
       <p className="max-w-prose">Create a profile for each aircraft and add its flights to it. The profile shows how its figures change from flight to flight.</p>
-      <Alert status="information">
+      <p className="max-w-prose text-muted-foreground">
         Profiles are stored only in this browser. They keep the figures of each flight after the server has deleted its log, but not the graphs.
-      </Alert>
+      </p>
       <form
         className="flex flex-wrap items-end gap-3"
         onSubmit={(e) => {

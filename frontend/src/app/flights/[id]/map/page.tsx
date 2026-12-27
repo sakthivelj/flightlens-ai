@@ -3,8 +3,8 @@
 import { useState } from "react";
 import { ChartPanel } from "@/components/charts";
 import { BasemapSwitch, FlightMap, ModeLegend } from "@/components/flight-map";
-import { Alert, Section } from "@/components/status";
-import { TimeButton } from "@/components/time-button";
+import { Outages } from "@/components/outages";
+import { Alert } from "@/components/status";
 import { fmtT, inOutage, positionAt } from "@/lib/flight";
 import { useAnalysis, useSlowCursor } from "@/lib/store";
 
@@ -26,18 +26,7 @@ export default function MapPage() {
 
       {companion && <ChartPanel spec={companion} />}
 
-      <Section title="GPS outages">
-        {track.outages.length === 0 ? <p>No GPS outages were found in the position data.</p> : (
-          <>
-            <p className="max-w-prose">No position was recorded during these periods. The path is broken there and is not filled in.</p>
-            <ul className="grid gap-1">
-              {track.outages.map(([a, b], i) => (
-                <li key={i} className="flex gap-1.5"><TimeButton t={a} /> to {fmtT(b)}, lasting {(b - a).toFixed(1)} s</li>
-              ))}
-            </ul>
-          </>
-        )}
-      </Section>
+      <Outages />
     </>
   );
 }

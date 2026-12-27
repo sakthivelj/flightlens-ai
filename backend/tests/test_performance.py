@@ -95,7 +95,7 @@ def test_unknown_takeoff_uses_the_armed_time_and_says_so(tmp_path):
 
     p, m = made(tmp_path, no_takeoff)
     assert p["airborne"] is None and p["basis"] == "armed"
-    assert m["fly_time"]["label"] == "Armed time" and m["fly_time"]["value"] == 50 and "not recorded" in m["fly_power"]["note"]
+    assert "fly_time" not in m and m["armed_time"]["value"] == 50 and "not recorded" in m["fly_power"]["note"]
 
 
 def test_missing_sensors_stay_missing(tmp_path):
@@ -136,6 +136,100 @@ def test_mode_names_exist():
     known = {n for v in ("ArduCopter", "ArduPlane") for n in ardupilot.MODES[v].values()} | set(px4.NAV_STATES.values()) | \
         set(px4.OLD_NAV_STATES.values())
     assert performance.NO_ANGLE | performance.HOLDS_ALTITUDE <= known
+
+
+def keep_rows(table, keep):
+    return {k: v[keep] for k, v in table.items()}
+
+
+def test_altitude_error_does_not_depend_on_home(tmp_path):
+    def higher(tables):  # home lies 15 m above the origin that CTUN counts from; the tracking is perfect
+        t = tables["ATT"]["t"]
+        up = np.interp(t, [8, 18, 55], [0, 20, 20])
+        tables["CTUN"] = {"t": t, "Alt": up, "DAlt": up.copy()}
+        tables["POS"] = {"t": t, "RelHomeAlt": up - 15}
+        tables["MODE"] = {"t": np.array([0.1]), "Mode": np.array([5]), "ModeNum": np.array([5]), "Rsn": np.array([1])}
+
+    make(tmp_path / "f.bin")
+    log = parse(tmp_path / "f.bin")
+    higher(log.tables)
+    assert figures(log)[1]["track_alt"]["value"] == 0
+    f = Flight(log)
+    assert f.value("alt_target")[1] == pytest.approx(f.value("alt")[1])  # the graph shows both from home
+
+
+def test_error_pairs_values_of_one_record(tmp_path):
+    def twice(tables):  # two records with every time stamp; the target jumps with each record
+        a = tables["ATT"]
+        a["t"] = a["t"] // 0.2 * 0.2
+        a["DesYaw"] = np.where(np.arange(len(a["t"])) % 2, 100.0, 0.0)
+        a["Yaw"] = a["DesYaw"] + 4
+
+    _, m = made(tmp_path, twice)
+    assert m["track_yaw"]["value"] == pytest.approx(4, abs=0.01)
+
+
+def test_battery_figures_need_the_whole_flight(tmp_path):
+    def late(tables):
+        tables["BAT"] = keep_rows(tables["BAT"], tables["BAT"]["t"] > 31)
+
+    _, m = made(tmp_path, late)
+    for key in ("fly_mah", "mah_per_min", "fly_current", "fly_power", "fly_min_volt"):
+        assert m[key]["value"] is None and "missing" in m[key]["note"], key
+
+    def short(tables):
+        k = (tables["VIBE"]["t"] > 30) & (tables["VIBE"]["t"] < 30.4)
+        tables["VIBE"] = keep_rows(tables["VIBE"], k)
+
+    _, m = made(tmp_path, short)
+    assert m["vibe_median"]["value"] is None and m["vibe_clip"]["value"] is None
+
+
+def test_a_restarted_charge_counter_goes_on(tmp_path):
+    def restart(tables):
+        b = tables["BAT"]
+        k = b["t"] >= 40
+        b["CurrTot"] = b["CurrTot"] - np.where(k, b["CurrTot"][k][0], 0)
+
+    assert made(tmp_path, restart)[1]["fly_mah"]["value"] == pytest.approx(made(tmp_path)[1]["fly_mah"]["value"], rel=0.01)
+
+
+def test_flickering_conditions_are_counted(tmp_path):
+    def flicker(tables):
+        g = tables["GPS"]
+        g["Status"] = np.where((g["t"] > 10) & (np.arange(len(g["t"])) % 2 == 1), 1, g["Status"])
+
+    assert 40 < made(tmp_path, flicker)[1]["no_fix"]["value"] < 55
+
+
+def test_never_armed_has_no_counts_of_armed_time(tmp_path):
+    def off(tables):
+        tables["EV"] = keep_rows(tables["EV"], np.zeros(len(tables["EV"]["t"]), bool))
+        tables["ARM"] = {"t": np.array([0.0]), "ArmState": np.array([0])}
+
+    _, m = made(tmp_path, off, "radio_failsafe")
+    assert m["fly_failsafes"]["value"] is None and m["fly_errors"]["value"] is None and "not armed" in m["fly_errors"]["note"]
+
+
+def test_quadplane_yaw_target_counts_in_lift_modes_only(tmp_path):
+    def cruise(tables):  # ArduPlane logs zero as the yaw target in forward flight
+        a = tables["ATT"]
+        a["Yaw"], a["DesYaw"] = np.full(len(a["t"]), 90.0), np.where(a["t"] < 30, 90.0, 0.0)
+        tables["MODE"] = {"t": np.array([0.1, 29.95]), "Mode": np.array([18, 5]), "ModeNum": np.array([18, 5]), "Rsn": np.array([1, 1])}
+
+    _, m = made(tmp_path, cruise, vehicle="ArduPlane V4.5.7 (abcdef12)", params={"Q_ENABLE": 1})
+    assert m["track_yaw"]["value"] == pytest.approx(0, abs=0.01)
+
+
+def test_log_that_starts_in_the_air_has_no_takeoff(tmp_path):
+    def cut(tables):
+        t = tables["ATT"]["t"]
+        del tables["EV"]
+        tables["STAT"] = {"t": t, "Armed": np.ones(len(t), int), "isFlying": (t < 50).astype(int)}
+
+    p, m = made(tmp_path, cut)
+    assert p["under_way"] == {"armed": True, "airborne": True} and "starts after the takeoff" in m["fly_time"]["note"]
+    assert made(tmp_path)[0]["under_way"] == {"armed": False, "airborne": False}
 
 
 def test_rate_needs_time(tmp_path):

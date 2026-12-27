@@ -11,7 +11,7 @@ export default function VibrationPage() {
   const { vibration, findings, charts } = useAnalysis().analysis;
   return (
     <>
-      <Section title="Vibration"><Metrics items={vibration} /></Section>
+      <Section title="Figures"><Metrics items={vibration} /></Section>
       <Findings title="Vibration checks" items={findings.filter((f) => relevant(f.category))} />
       <Section title="Charts"><Charts specs={charts.filter((c) => relevant(c.group))} /></Section>
     </>

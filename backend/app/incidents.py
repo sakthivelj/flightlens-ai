@@ -1556,7 +1556,7 @@ def tell(f, i, earlier, has_factors):
             )
             + "."
         )
-    parts.append("The factors below are possible, not proven." if has_factors else "The log does not show why.")
+    parts.append("The possible factors listed for this incident are not proven." if has_factors else "The log does not show why.")
     return " ".join(parts)
 
 

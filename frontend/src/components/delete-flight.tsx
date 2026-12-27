@@ -29,7 +29,7 @@ export function DeleteFlight({ id, filename, onDeleted }: { id: string; filename
   return (
     <AlertDialog onOpenChange={() => setError(null)}>
       <AlertDialogTrigger asChild>
-        <Button variant="destructive"><Trash2 aria-hidden />Delete</Button>
+        <Button variant="ghost" aria-label={`Delete ${filename}`}><Trash2 aria-hidden />Delete</Button>
       </AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogTitle>Delete this flight?</AlertDialogTitle>

@@ -42,6 +42,9 @@ export interface Analysis {
   motors: Motors;
   spectrum: SpectrumSet;
   incidents: Incident[]; // sorted by t
+  mission: Mission; // mission, gps and control are absent when a version before 0.3 made the analysis
+  gps: Metric[];
+  control: Metric[];
   performance?: Performance; // absent when a version before 0.3 made the analysis
   charts: ChartSpec[];
   channels: Record<string, ChannelInfo>;
@@ -79,6 +82,7 @@ export type PerformanceGroup = "flight" | "battery" | "efficiency" | "vibration"
 export interface Performance {
   armed: [number, number][] | null; // null: the log does not say
   airborne: [number, number][] | null;
+  under_way: { armed: boolean; airborne: boolean }; // true: the log starts after the first arming or takeoff, so its time is not known
   basis: "airborne" | "armed" | "unknown"; // the time that the figures cover
   missing: string; // why there are no flight figures, or ""
   metrics: (Metric & { group: PerformanceGroup })[];
@@ -140,6 +144,26 @@ export interface Track {
   landing: { t: number; lat: number; lon: number } | null;
   outages: [number, number][];
   waypoints: { seq: number; name: string; lat: number; lon: number; alt: number | null }[]; // mission items with a position; [] if none
+}
+
+/** Holds no coordinates. Positions are in track.waypoints, with the same `seq`. */
+export interface Mission {
+  note: string; // why there is no mission, or that it was not flown
+  known?: boolean; // false or absent: an empty `flown` does not mean that it was not flown
+  flown: [number, number][]; // time in mission mode, in flight
+  items: {
+    seq: number;
+    command: number; // MAV_CMD
+    name: string;
+    detail: string; // "Wait 5 s"
+    position: boolean;
+    alt: number | null;
+    alt_ref: string; // "above home", or "" when the log does not say
+    leg_m: number | null; // straight line from the item before it
+    started: number[]; // when the autopilot recorded that it started this item
+    closest: { t: number; m: number } | null; // smallest horizontal distance of the recorded path in mission mode
+  }[];
+  metrics: Metric[];
 }
 
 export interface Motors {

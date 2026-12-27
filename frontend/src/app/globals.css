@@ -4,7 +4,7 @@
 
 :root {
   color-scheme: light;
-  --background: #f1f4f8;
+  --background: #eef2f7;
   --card: #ffffff;
   --raised: #e6ecf3;
   --border: #cbd6e2;
@@ -31,23 +31,24 @@
   --time-late: #0e3d7e;
 }
 
-.dark {
+/* The instrument panel (header, altitude strip, menu, systems board) is dark in both themes. */
+.dark, .panel {
   color-scheme: dark;
-  --background: #091424;
-  --card: #0f1d33;
-  --raised: #182a45;
-  --border: #263a57;
+  --background: #060d1a;
+  --card: #0c182b;
+  --raised: #14253f;
+  --border: #203352;
   --control: #6a81a0;
   --foreground: #e6edf6;
   --muted-foreground: #9fb1c8;
-  --primary: #45c4e8;
+  --primary: #3fd0f2;
   --primary-foreground: #06182a;
   --normal: #4cc96f;
   --information: #6fb1f7;
   --warning: #fbb315;
   --critical: #ff7a78;
   --unknown: #9fb1c8;
-  --grid: #1c2e49;
+  --grid: #17273f;
   --series-1: #338ced;
   --series-2: #e76624;
   --series-3: #00a888;
@@ -102,7 +103,17 @@
   }
 }
 
-/* Flight strip playhead: a native range input laid over the mode bar. */
+.panel {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+/* The one moment of motion on the home page: the recorded flight is drawn from left to right, once. */
+@keyframes fly {
+  from { clip-path: inset(0 100% 0 0); }
+}
+
+/* Flight strip playhead: a native range input laid over the altitude profile. */
 .playhead {
   appearance: none;
   background: transparent;

@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import numpy as np
 
-from . import __version__, ekf, incidents, motors, px4, spectrum
+from . import __version__, control, ekf, gps, incidents, mission, motors, px4, spectrum
 from .ardupilot import (EVENT_WARNINGS, EVENTS, FAILSAFE_REASONS, FAILSAFES, MODES, REASONS, SEVERE, SUBSYSTEMS,
                         error_text, resolved)
 from .parsers import Log, LogError
@@ -21,8 +21,6 @@ ENOUGH = 0.9  # share of the time that must have records before it counts as cov
 MAX_EVENTS = 2000
 BARE = re.compile(r"([A-Z][A-Z0-9]{1,3})(\[\d\])?(?:\.([A-Za-z]\w*))?")  # a record, or one field of it
 RECORD = re.compile(r"\b([A-Z][A-Z0-9]{1,4})(\[\d\])?\.([A-Za-z]\w*)")
-COMMANDS = {16: "Waypoint", 17: "Loiter", 18: "Loiter turns", 19: "Loiter time", 20: "Return to launch", 21: "Land",
-            22: "Takeoff", 31: "Loiter to altitude", 82: "Spline waypoint", 84: "VTOL takeoff", 85: "VTOL land", 201: "Region of interest"}
 MAX_TRACK_POINTS = 5000
 MAX_FLIGHTS = 500  # armed or airborne periods in one log
 
@@ -85,6 +83,19 @@ def transitions(t, on) -> list[tuple[float, bool]]:
     return [(0.0, bool(on[0])), *((float(t[i]), bool(on[i])) for i in k)]
 
 
+def held(t, on, ranges) -> float:
+    """Seconds in `ranges` for which a sampled condition was true. Each sample counts until the next one, but not across a hole."""
+    if not len(t):
+        return 0.0
+    step = float(np.median(np.diff(t))) if len(t) > 1 else 0.0
+    seconds = 0.0
+    for a, b in ranges:
+        k = between(t, a, b)
+        dt = np.diff(np.append(t[k], b))
+        seconds += float(np.where(dt > max(1.0, 5 * step), step, dt)[np.asarray(on, bool)[k]].sum())
+    return seconds
+
+
 def nearest(t_ref, v_ref, t, tolerance=0.5):
     """Recorded value closest in time to each `t`, or NaN if none is within `tolerance` seconds."""
     if not len(t_ref):
@@ -116,7 +127,7 @@ class Flight:
         self.warnings = self._params_in_force()
         self._gps()
         self._build_channels()
-        for module in (ekf, motors, px4):
+        for module in (ekf, motors, px4, control):
             module.channels(self)
         self.modes = self._modes()
         self.events = self._events()
@@ -172,7 +183,7 @@ class Flight:
 
     def _arming(self):
         """Armed and airborne periods. None when the log does not say."""
-        changes = []
+        changes, state = [], self.log.lossy  # telemetry gives the state, not the moment of arming
         arm = self.log.get("ARM", "ArmState")
         ev = self.log.get("EV", "Id")
         if arm:
@@ -185,15 +196,19 @@ class Flight:
             if len(on) and on[0] < changes[0][0]:
                 changes = [(0.0, False), (float(on[0]), True)] + changes
         if not changes and stat:
-            changes = transitions(stat["t"], stat["Armed"] > 0)
+            changes, state = transitions(stat["t"], stat["Armed"] > 0), True
         self.armed = self._ranges(changes)
         self.armed_at_end = bool(changes and changes[-1][1])
+        # Was the vehicle already armed, or already in the air, when the log started? Then the true start is not known.
+        under_way = lambda changes, state: bool(changes) and (state if changes[0][1] else changes[0][0] > 0)
+        self.under_way = {"armed": under_way(changes, state), "airborne": False}
         air = self.log.get("STAT", "isFlying")
         lifts = [(t, i == 28) for t, i in zip(ev["t"].tolist(), ev["Id"].tolist()) if i in (18, 28)] if ev else []
         if any(up for _, up in lifts):
-            self.airborne = self._ranges(lifts)
+            self.airborne, self.under_way["airborne"] = self._ranges(lifts), under_way(lifts, False)
         elif air:
-            self.airborne = self._ranges(transitions(air["t"], air["isFlying"] > 0))
+            flying = transitions(air["t"], air["isFlying"] > 0)
+            self.airborne, self.under_way["airborne"] = self._ranges(flying), under_way(flying, True)
         else:
             self.airborne = None
         if self.airborne and self.armed is not None:  # a vehicle is not flying once it is disarmed
@@ -290,25 +305,16 @@ class Flight:
                                      "lon": round(float(g["Lng"][i]), 7), "alt": num(height[i], 2),
                                      "speed": num(speed[i], 2)} for i in k])
         if self.airborne:
-            out["takeoff"] = self._place(self.airborne[0][0])
+            if not self.under_way["airborne"]:
+                out["takeoff"] = self._place(self.airborne[0][0])
             if not (self.armed_at_end and self.airborne[-1][1] >= self.duration):
                 out["landing"] = self._place(self.airborne[-1][1])
         return out
 
     def waypoints(self) -> list[dict]:
-        """The last mission upload: items that have a position."""
-        c = self.log.get("CMD", "CNum", "CId", "Lat", "Lng")
-        if not c:
-            return []
-        out = {}
-        for i in range(len(c["t"])):
-            seq, lat, lon = int(c["CNum"][i]), float(c["Lat"][i]), float(c["Lng"][i])
-            if seq == 0 or seq > 1000 or not (abs(lat) + abs(lon) > 1e-6 and abs(lat) <= 90 and abs(lon) <= 180):
-                continue  # item 0 is home
-            alt = float(c["Alt"][i]) if "Alt" in c and np.isfinite(c["Alt"][i]) else None
-            out[seq] = {"seq": seq, "name": COMMANDS.get(int(c["CId"][i]), f"Command {int(c['CId'][i])}"),
-                        "lat": round(lat, 7), "lon": round(lon, 7), "alt": alt}
-        return [out[k] for k in sorted(out)]
+        """The items of the stored mission that have a position."""
+        return [{"seq": m["seq"], "name": mission.name(m["command"]), "lat": round(m["lat"], 7), "lon": round(m["lon"], 7), "alt": m["alt"]}
+                for m in mission.items(self)[0] if m["lat"] is not None]
 
     def _place(self, when, tolerance=1.0):
         t = self.gps["t"][self.fix]
@@ -342,7 +348,13 @@ class Flight:
             b = self.channels["baro_alt"]
             add("alt", "Altitude", "m", b["source"], b["t"], b["v"])
         if (x := get("CTUN", "DAlt")):
-            add("alt_target", "Target altitude", "m", "CTUN.DAlt", x["t"], x["DAlt"])
+            target, source = x["DAlt"], "CTUN.DAlt"
+            if "Alt" in x and self.channels.get("alt", {}).get("source") == "POS.RelHomeAlt":
+                # CTUN counts from the EKF origin, which can be metres away from the height of home.
+                home = self.channels["alt"]
+                up = np.interp(x["t"], home["t"], home["v"], np.nan, np.nan) - x["Alt"]
+                target, source = target + np.where(np.isfinite(nearest(home["t"], home["v"], x["t"])), up, np.nan), "CTUN.DAlt, moved to home with POS.RelHomeAlt and CTUN.Alt"
+            add("alt_target", "Target altitude", "m", source, x["t"], target)
 
         if (x := get("ATT", "Roll", "Pitch")):
             for ax in ("Roll", "Pitch", "Yaw"):
@@ -627,7 +639,7 @@ class Flight:
         out += [m for m in self.battery_metrics() if m["key"] in ("mah", "max_current", "min_volt")]
         t, v = self.value("gps_sats", self.window or None)
         out.append(M("sats", "Satellites, median", float(np.median(v)) if len(v) else None, "", "GPS.NSats",
-                     f"Lowest {int(v.min())}, highest {int(v.max())}." if len(v) else none, 0))
+                     f"Lowest {int(v.min())}, highest {int(v.max())}, {where}." if len(v) else none, 0))
         names = list(dict.fromkeys(m["name"] for m in self.modes))
         out.append(M("modes", "Flight modes", ", ".join(names[:10]) + (f" and {len(names) - 10} more" if len(names) > 10 else "") or None, "", "MODE", "" if names else "No mode records."))
         known = bool(self.log.get("MODE") or self.log.get("EV") or self.log.get("ERR"))
@@ -684,19 +696,20 @@ class Flight:
         out = []
         for i in range(3):
             sfx, imu = ("" if i == 0 else f"_{i + 1}"), f"IMU {i + 1}"
-            if f"vibe_x{sfx}" not in self.channels:
-                continue
-            for ax in "xyz":
-                m = self._peak(f"vibe_{ax}{sfx}", f"Peak {ax.upper()}, {imu}", f"vibe_{ax}{sfx}", np.argmax)
-                _, v = self.value(f"vibe_{ax}{sfx}", self.window or None)
+            for name, label in (("vibe_x", "Peak X"), ("vibe_y", "Peak Y"), ("vibe_z", "Peak Z"), ("px4_vibe", "Peak level")):
+                if f"{name}{sfx}" not in self.channels:
+                    continue
+                m = self._peak(f"{name}{sfx}", f"{label}, {imu}", f"{name}{sfx}", np.argmax)
+                _, v = self.value(f"{name}{sfx}", self.window or None)
                 if len(v):
                     m["note"] = f"{m['note']} Median {np.median(v):.1f}."
                 out.append(m)
-            if f"clip{sfx}" in self.channels:
-                out.append(self.metric(f"clip{sfx}", f"Clipping, {imu}", self.clips(f"clip{sfx}")[0], "",
-                                       self.channels[f"clip{sfx}"]["source"], "Times the accelerometer hit its limit.", 0))
+            for clip in (f"clip{sfx}", f"px4_clip{sfx}"):
+                if clip in self.channels:
+                    out.append(self.metric(clip, f"Clipping, {imu}", self.clips(clip)[0], "",
+                                           self.channels[clip]["source"], "Times the accelerometer hit its limit.", 0))
         if not out:
-            out.append(self.metric("vibe", "Vibration", None, "m/s²", "VIBE", "This log has no vibration records."))
+            out.append(self.metric("vibe", "Vibration", None, "m/s²", "VIBE", "This log has no vibration records that can be shown."))
         return out
 
     def clips(self, name):
@@ -773,6 +786,8 @@ class Flight:
         self._scatter()
         chart("throttle_voltage", "Voltage against throttle", "battery", "V", ["xy_throttle", "xy_volt"], kind="scatter")
         chart("board_voltage", "Board voltage", "power", "V", ["board_volt", "servo_volt"])
+        for ax, label in control.AXES:
+            chart(f"rate_{ax}", f"{label} rate", "attitude", "°/s", [f"rate_{ax}", f"rate_{ax}_target"])
         limits = [(30, "May cause problems", "warning"), (60, "Usually causes problems", "critical")] if self.vehicle in VIBE_VEHICLES else []
         for i in range(3):
             sfx = "" if i == 0 else f"_{i + 1}"
@@ -811,7 +826,7 @@ LIMITATIONS = [
     "This is a diagnostic aid, not an airworthiness or safety certification.",
     "Only recorded data is analysed. Damage, wear and faults that no sensor logged cannot be seen here.",
     "Causes suggested by a finding are possibilities to inspect, not conclusions.",
-    "PID tuning analysis is not part of this version.",
+    "The control figures compare recorded targets with recorded movement. They are not PID tuning advice.",
 ]
 
 
@@ -876,6 +891,9 @@ def analyse(log: Log) -> tuple[dict, dict]:
         "motors": motors.summary(f),
         "spectrum": spectrum.analyse(f),
         "incidents": incidents.investigate(f, findings, events),
+        "mission": mission.summary(f),
+        "gps": gps.metrics(f),
+        "control": control.metrics(f),
         "performance": {**performance.periods(f), **performance.measure(f, findings)},
         "charts": charts,
         "channels": {n: {"label": c["label"], "unit": c["unit"], "source": c["source"], "count": len(c["t"]),

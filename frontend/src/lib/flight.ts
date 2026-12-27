@@ -60,7 +60,9 @@ export function valueAt(s: { t: number[]; v: (number | null)[] }, t: number): nu
 }
 
 export const modeAt = (modes: ModeSpan[], t: number) =>
-  modes.find((m) => t >= m.t0 && t < m.t1)?.name ?? null;
+  (modes.find((m) => t >= m.t0 && t < m.t1)
+    // The last moment belongs to the last mode. The duration is rounded, so it can lie just after the end.
+    ?? modes.findLast((m) => m.t1 > m.t0 && t >= m.t1 && t <= m.t1 + 0.001))?.name ?? null;
 
 /** Mode name -> palette slot 1-8 in order of first use. Later modes get 0 (neutral). */
 export function modeSlots(modes: ModeSpan[]): Map<string, number> {
@@ -85,6 +87,23 @@ export function modeRuns(track: Track, modes: ModeSpan[]): { mode: string | null
       runs.push(run);
     }
   }
+  return runs.filter((r) => r.points.length > 1);
+}
+
+/** Split an altitude curve into runs of one flight mode. A gap in the records stays a gap. */
+export function profileRuns({ t, v }: { t: number[]; v: (number | null)[] }, modes: ModeSpan[]): { mode: string | null; points: [number, number][] }[] {
+  const runs: { mode: string | null; points: [number, number][] }[] = [];
+  let run: (typeof runs)[number] | null = null;
+  t.forEach((at, i) => {
+    const value = v[i];
+    if (value === null) return void (run = null);
+    const mode = modeAt(modes, at);
+    if (!run || run.mode !== mode) {
+      run?.points.push([at, value]); // the line continues to the change point
+      runs.push((run = { mode, points: [] }));
+    }
+    run.points.push([at, value]);
+  });
   return runs.filter((r) => r.points.length > 1);
 }
 

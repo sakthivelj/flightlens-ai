@@ -419,7 +419,8 @@ def _mission(c, p, me, px, last_armed, warnings) -> None:
         c.add("CMD", t, {"CNum": (m["seq"].astype(float) + px, f"{name}.seq"), "CId": (m["command"], f"{name}.command"),
                          "Lat": (_known(lat, none), f"{name}.x"), "Lng": (_known(lon, none), f"{name}.y"),
                          "Alt": (_known(m["z"], none), f"{name}.z"),
-                         "Prm1": (m["param1"], f"{name}.param1"), "Prm2": (m["param2"], f"{name}.param2")})
+                         "Prm1": (m["param1"], f"{name}.param1"), "Prm2": (m["param2"], f"{name}.param2"),
+                         "Frame": (m["frame"].astype(float), f"{name}.frame")})
     t, h, _ = p.get("HOME_POSITION", me)
     ok = (h["latitude"] != 0) | (h["longitude"] != 0)
     c.add("ORGN", t[ok], {"Type": (np.ones(int(ok.sum())), "HOME_POSITION.latitude"),

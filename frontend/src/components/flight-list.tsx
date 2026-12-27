@@ -4,18 +4,17 @@ import { useState } from "react";
 import Link from "next/link";
 import { FlaskConical } from "lucide-react";
 import { DeleteFlight } from "@/components/delete-flight";
-import { Alert } from "@/components/status";
+import { STATUS } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { MAX_FLIGHTS } from "@/lib/compare";
 import { fmtT } from "@/lib/flight";
-import { useHistory, useStorageFull, type HistoryEntry } from "@/lib/store";
+import { useHistory, type HistoryEntry } from "@/lib/store";
 
 const isExpired = (f: HistoryEntry) => f.gone || (!!f.expires_at && Date.parse(f.expires_at) < Date.now());
 
 /** Flights from this browser's list, with boxes to choose which ones to compare. */
 export function FlightList({ flights }: { flights: HistoryEntry[] }) {
   const { drones, assign, remove } = useHistory();
-  const full = useStorageFull();
   const [chosen, setChosen] = useState<string[]>([]);
   // A flight can be deleted or moved to another drone after it was chosen.
   const ids = chosen.filter((id) => flights.some((f) => f.id === id && !isExpired(f)));
@@ -23,7 +22,6 @@ export function FlightList({ flights }: { flights: HistoryEntry[] }) {
 
   return (
     <div className="grid gap-3">
-      {full && <Alert status="warning">This browser&apos;s storage is full, so changes to this list will be lost when you close the page. Remove some flights from the list.</Alert>}
       {flights.length > 1 && (
         <div className="sticky top-0 z-20 flex flex-wrap items-center gap-3 rounded-sm border bg-card p-3">
           <p role="status" className="mr-auto">
@@ -46,16 +44,17 @@ export function FlightList({ flights }: { flights: HistoryEntry[] }) {
                 />
               )}
               <div className="min-w-0 flex-1 basis-60">
-                <p className="font-bold break-all">
+                <p className="text-base font-bold break-all">
                   {expired ? f.filename : <Link href={`/flights/${f.id}`} className="text-primary underline underline-offset-4">{f.filename}</Link>}
                 </p>
+                {f.result && <Result {...f.result} />}
                 <p className="text-muted-foreground">
                   {f.record?.started_at ? `Flown ${new Date(f.record.started_at).toLocaleString()}` : `Uploaded ${new Date(f.created_at).toLocaleString()}`}
                   {f.vehicle && `, ${f.vehicle}`}
                   {f.duration_s !== null && `, ${fmtT(f.duration_s, 0)} logged`}
                 </p>
                 {f.simulated && <p className="flex items-center gap-1.5 font-bold text-warning"><FlaskConical className="size-4" aria-hidden />Simulated flight</p>}
-                <p className="text-muted-foreground">
+                <p className="text-xs text-muted-foreground">
                   {expired
                     ? `Expired: no longer on the server.${f.record ? " Its figures are kept here for the drone profile." : ""}`
                     : f.expires_at && `Deleted automatically ${new Date(f.expires_at).toLocaleString()}`}
@@ -78,4 +77,9 @@ export function FlightList({ flights }: { flights: HistoryEntry[] }) {
       </ul>
     </div>
   );
+}
+
+function Result({ status, text }: NonNullable<HistoryEntry["result"]>) {
+  const { icon: Icon, color, label } = STATUS[status];
+  return <p className="flex items-start gap-1.5"><Icon className={`mt-0.5 size-4 shrink-0 ${color}`} aria-label={label} />{text}</p>;
 }

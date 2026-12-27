@@ -387,7 +387,7 @@ def _metrics(f) -> list[dict]:
                  "Share of the flight, using the average of all motors.")]
         tops = [m["top"] for m in d["list"]]
         if all(tops):
-            out.append(M("motor_saturation", "Time with a motor at its limit", _total(A.spans(t, (P >= np.array(tops) - 0.5).any(axis=1))), "s", src,
+            out.append(M("motor_saturation", "Time with a motor at its limit", A.held(d["t"], (d["P"] >= np.array(tops) - 0.5).any(axis=1), d["active"]), "s", src,
                          f"At least one motor at the highest output that the settings allow ({min(tops):.0f} %)."))
         # What is left after a one second average: fast corrections, as far as the log stored them.
         dt = float(np.median(np.diff(t)))

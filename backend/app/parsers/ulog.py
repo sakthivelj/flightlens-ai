@@ -425,7 +425,7 @@ def _position(c, first, topics, pick, warnings, vehicle, home_t, home_alt, home)
     t, m = first("navigator_mission_item")
     if "latitude" in m and "sequence_current" in m:
         none = (m["latitude"] == 0) & (m["longitude"] == 0)
-        c.add("CMD", t, {**pick("navigator_mission_item", m, CId="nav_cmd"),
+        c.add("CMD", t, {**pick("navigator_mission_item", m, CId="nav_cmd", Plan="instance_count"),
                          "CNum": (m["sequence_current"].astype(float) + 1, "navigator_mission_item.sequence_current"),
                          "Lat": (_known(m["latitude"], none), "navigator_mission_item.latitude"),
                          "Lng": (_known(m["longitude"], none), "navigator_mission_item.longitude"),

@@ -183,6 +183,23 @@ def _motors(m):
     return out + ([_metrics(m["metrics"])] if m["metrics"] else [])
 
 
+def _mission(m):
+    out = [P(m["note"])] if m["note"] else []
+    if m["metrics"]:
+        out.append(_metrics(m["metrics"]))
+    if m["items"]:
+        alt = lambda x: "-" if x["alt"] is None else f"{x['alt']:,g} m {x['alt_ref']}".strip()
+        near = lambda c: "-" if c is None else f"{c['m']:,g} m at {clock(c['t'])}"
+        out.append(_table([[P(h, SMALL) for h in ("Item", "Command", "Altitude", "From the item before", "Started", "Closest pass")]]
+                          + [[P(x["seq"]), P(x["name"] + (f": {x['detail']}" if x["detail"] else "")), P(alt(x)),
+                              P("-" if x["leg_m"] is None else f"{x['leg_m']:,g} m"), P(", ".join(map(clock, x["started"][:5])) or "-"),
+                              P(near(x["closest"]))] for x in m["items"][:60]],
+                          [WIDTH * w for w in (0.07, 0.27, 0.2, 0.17, 0.12, 0.17)]))
+        if len(m["items"]) > 60:
+            out.append(P(f"60 of {len(m['items'])} items shown. The full list is in the JSON export.", SMALL))
+    return out
+
+
 def _spectrum(s):
     out = [P(s["note"])]
     for x in s["sources"]:
@@ -253,7 +270,14 @@ def build(flight: dict, a: dict, folder: Path, coords: bool) -> bytes:
     drawn = [c for c in (_chart(s, data, a["channels"], a["duration_s"]) for s in specs) if c]
     if drawn:
         story += [P("Graphs", H2), *drawn]
+    if "mission" in a:  # not in the results of version 0.2 and older
+        story += [P("Mission", H2), *_mission(a["mission"])]
     story += [P("Battery", H2), _metrics(a["battery"]), P("Vibration", H2), _metrics(a["vibration"])]
+    if "mission" in a:
+        story += [P("GPS", H2), _metrics(a["gps"]), P("Control tracking", H2), _metrics(a["control"]),
+                  P("Differences between recorded targets and recorded movement. Overshoot, settling time and oscillation are not measured.", SMALL)]
+    else:
+        story += [P("Mission, GPS and control", H2), P("An earlier version made this analysis, without these sections. Upload the log again to get them.")]
     if "outdated" in a:
         story += [P("Motors, position estimator (EKF) and frequency analysis", H2), P(a["outdated"])]
     else:

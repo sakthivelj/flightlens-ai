@@ -3,6 +3,7 @@
 import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { headline } from "./systems";
 import type { Range } from "./flight";
 import type { Analysis, Flight, PerformanceGroup } from "./types";
 
@@ -52,6 +53,7 @@ export interface HistoryEntry {
   simulated: boolean;
   gone: boolean; // the server answered 404
   drone?: string; // id of a drone profile
+  result?: ReturnType<typeof headline>;
   record?: FlightRecord; // absent until the flight was opened with version 0.3 or later
 }
 
@@ -106,7 +108,14 @@ export const useHistory = create<{
   remove: (id: string) => void;
 }>()(
   persist(
-    (set) => ({
+    (write) => {
+    // Another tab may have changed the list since this one read it, so read it again before every change.
+    const set: typeof write = (change) => {
+      // After a refused write the newest state is only in memory, and the stored copy would overwrite it.
+      if (typeof window !== "undefined" && !useStorageFull.getState()) useHistory.persist.rehydrate();
+      write(change as Parameters<typeof write>[0]);
+    };
+    return {
       flights: [],
       drones: [],
       figures: {},
@@ -121,7 +130,7 @@ export const useHistory = create<{
       save: ({ id, filename, created_at, expires_at, analysis }) =>
         set(({ flights, figures }) => ({
           figures: analysis?.performance
-            ? { ...figures, ...Object.fromEntries(analysis.performance.metrics.map(({ key, label, unit, group }) => [key, { label, unit: unit || figures[key]?.unit || "", group }])) }
+            ? { ...figures, ...Object.fromEntries(analysis.performance.metrics.map(({ key, label, unit, group }) => [key, { label, unit: unit.startsWith("of ") ? "" : unit || figures[key]?.unit || "", group }])) }
             : figures,
           flights: [
             {
@@ -131,6 +140,7 @@ export const useHistory = create<{
               simulated: analysis?.source.simulated ?? false,
               gone: false,
               drone: flights.find((f) => f.id === id)?.drone,
+              result: analysis ? headline(analysis) : undefined,
               record: analysis ? recordOf(analysis) : undefined,
             },
             ...flights.filter((f) => f.id !== id),
@@ -138,17 +148,20 @@ export const useHistory = create<{
         })),
       markGone: (id) => set(({ flights }) => ({ flights: flights.map((f) => (f.id === id ? { ...f, gone: true } : f)) })),
       remove: (id) => set(({ flights }) => ({ flights: flights.filter((f) => f.id !== id) })),
-    }),
+    };
+    },
     { name: "flightlens-history", storage, partialize: ({ flights, drones, figures }) => ({ flights, drones, figures }) },
   ),
 );
 
+if (typeof window !== "undefined") window.addEventListener("storage", (e) => { if (e.key === "flightlens-history" && !useStorageFull.getState()) useHistory.persist.rehydrate(); });
+
 /** Fields that analyses stored by version 0.1 do not have. */
-const ABSENT = { ekf: [], motors: { note: "", layout: null, motors: [], metrics: [] }, spectrum: { note: "", sources: [] }, incidents: [] };
+const ABSENT = { ekf: [], motors: { note: "", layout: null, motors: [], metrics: [] }, spectrum: { note: "", sources: [] }, incidents: [], gps: [], control: [], mission: { note: "", flown: [], items: [], metrics: [] } };
 export const complete = (a: Analysis): Analysis => ({ ...ABSENT, ...a, track: { ...a.track, waypoints: a.track.waypoints ?? [] } });
 
-/** `old`: analysed before incidents, EKF, motors and frequency existed, so their absence says nothing about the flight. */
-export const FlightContext = createContext<{ id: string; analysis: Analysis; old: boolean } | null>(null);
+/** `old`: analysed before incidents, EKF, motors and frequency existed, so their absence says nothing about the flight. `older`: the same for mission, GPS and control. */
+export const FlightContext = createContext<{ id: string; analysis: Analysis; old: boolean; older: boolean } | null>(null);
 
 /** Only for pages under flights/[id], whose layout renders them once analysis is available. */
 export function useAnalysis() {
@@ -163,7 +176,7 @@ const subscribeTheme = (onChange: () => void) => {
   return () => observer.disconnect();
 };
 export const useDark = () =>
-  useSyncExternalStore(subscribeTheme, () => document.documentElement.classList.contains("dark"), () => false);
+  useSyncExternalStore(subscribeTheme, () => document.documentElement.classList.contains("dark"), () => true);
 
 /** Resolved colour of a CSS variable, for canvas and WebGL. */
 export const cssColor = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim();

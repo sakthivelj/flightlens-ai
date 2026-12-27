@@ -4,33 +4,44 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter } from "next/navigation";
 import {
-  Activity, AudioWaveform, BatteryMedium, ChartLine, Compass, Download, Fan, FlaskConical, Gauge, ListOrdered, Map, Menu, PanelLeftClose, PanelLeftOpen,
-  Rotate3d, SearchAlert, SlidersHorizontal,
+  Activity, AudioWaveform, BatteryMedium, ChartLine, Compass, Crosshair, Download, Fan, FlaskConical, Gauge, ListOrdered, Map, Menu, PanelLeftClose, PanelLeftOpen,
+  Rotate3d, Route, Satellite, SearchAlert, SlidersHorizontal, type LucideIcon,
 } from "lucide-react";
 import { DeleteFlight } from "@/components/delete-flight";
 import { FlightStrip } from "@/components/flight-strip";
-import { Alert } from "@/components/status";
+import { Alert, STATUS } from "@/components/status";
 import { Button } from "@/components/ui/button";
 import { ApiError, useFlight } from "@/lib/api";
 import { fmtSize, fmtT } from "@/lib/flight";
-import { complete, FlightContext, useHistory, useTime } from "@/lib/store";
+import { complete, FlightContext, useAnalysis, useHistory, useTime } from "@/lib/store";
 import type { Flight } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-const SECTIONS = [
-  ["", "Overview", Gauge],
-  ["/incidents", "Incidents", SearchAlert],
-  ["/replay", "Replay", Rotate3d],
-  ["/charts", "Charts", ChartLine],
-  ["/map", "Map", Map],
-  ["/battery", "Battery", BatteryMedium],
-  ["/vibration", "Vibration", Activity],
-  ["/ekf", "EKF", Compass],
-  ["/motors", "Motors", Fan],
-  ["/frequency", "Frequency", AudioWaveform],
-  ["/timeline", "Timeline", ListOrdered],
-  ["/parameters", "Parameters", SlidersHorizontal],
-] as const;
+/** Path, name, icon, what the page shows, and the categories of checks whose result is marked in the menu. */
+const GROUPS: [string, [string, string, LucideIcon, string, string[]][]][] = [
+  ["Flight", [
+    ["", "Overview", Gauge, "", []],
+    ["/incidents", "Incidents", SearchAlert, "What went wrong, what came before it, and what could explain it.", []],
+    ["/mission", "Mission", Route, "The plan stored in the autopilot, and how closely the vehicle flew it.", []],
+    ["/replay", "Replay", Rotate3d, "The recorded flight in 3D, on the map and on the instruments.", []],
+    ["/map", "Map", Map, "The recorded path, coloured by flight mode.", []],
+    ["/timeline", "Timeline", ListOrdered, "Every mode change, warning and message in order.", ["sensors", "log"]],
+  ]],
+  ["Systems", [
+    ["/battery", "Battery", BatteryMedium, "Voltage, current and charge, against the limits set on this vehicle.", ["battery", "power"]],
+    ["/gps", "GPS", Satellite, "Whether the receiver had a position, and how good it was.", ["gps"]],
+    ["/vibration", "Vibration", Activity, "How much the frame shook the sensors.", ["vibration"]],
+    ["/frequency", "Frequency", AudioWaveform, "Which frequencies the vibration contains.", []],
+    ["/ekf", "EKF", Compass, "How well the sensors agreed with the autopilot's estimate of position and attitude.", ["ekf"]],
+    ["/motors", "Motors", Fan, "What the autopilot asked of each motor, and what the ESCs reported.", ["motors"]],
+    ["/control", "Control", Crosshair, "How closely the vehicle followed its target attitude and altitude.", []],
+  ]],
+  ["Data", [
+    ["/charts", "Charts", ChartLine, "Every recorded value over time. Drag across a chart to zoom all of them.", []],
+    ["/parameters", "Parameters", SlidersHorizontal, "The settings stored in this log.", []],
+    ["/report", "Report", Download, "Download the analysis as a PDF, JSON or CSV file.", []],
+  ]],
+];
 
 export default function FlightLayout({ children }: { children: React.ReactNode }) {
   const { id } = useParams<{ id: string }>();
@@ -43,7 +54,7 @@ export default function FlightLayout({ children }: { children: React.ReactNode }
   useEffect(() => () => useTime.setState({ cursor: null, range: null, playing: false }), [id]);
 
   const analysis = flight?.analysis;
-  const context = useMemo(() => analysis && { id, analysis: complete(analysis), old: !("incidents" in analysis) }, [id, analysis]);
+  const context = useMemo(() => analysis && { id, analysis: complete(analysis), old: !("incidents" in analysis), older: !("mission" in analysis) }, [id, analysis]);
 
   if (gone)
     return (
@@ -97,26 +108,31 @@ function Delete({ flight }: { flight: Flight }) {
 }
 
 function Dashboard({ flight, children }: { flight: Flight; children: React.ReactNode }) {
-  const { source, duration_s } = flight.analysis!;
+  const { source, duration_s, findings, incidents } = useAnalysis().analysis;
   const pathname = usePathname();
   const base = `/flights/${flight.id}`;
   const [collapsed, setCollapsed] = useState(false);
   const [menu, setMenu] = useState(false); // small screens only
-  const current = SECTIONS.find(([path]) => pathname === base + path)?.[1];
-  useEffect(() => { document.title = `${flight.filename} | FlightLens AI`; }, [flight.filename, pathname]);
+  const current = GROUPS.flatMap(([, sections]) => sections).find(([path]) => pathname === base + path);
+  useEffect(() => { document.title = `${current?.[1] ?? "Flight"}, ${flight.filename} | FlightLens AI`; }, [current, flight.filename]);
   const facts = [
     ["Firmware", [source.firmware, source.firmware_version].filter(Boolean).join(" ")],
     ["Vehicle", [source.vehicle_type, source.frame].filter(Boolean).join(", ")],
     ["Date", source.started_at && `${new Date(source.started_at).toLocaleString(undefined, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`],
     ["Duration", fmtT(duration_s, 0)],
   ];
+  const mark = (path: string, categories: string[]) => {
+    const seen = path === "/incidents" ? incidents.map((i) => i.status) : findings.filter((f) => categories.includes(f.category)).map((f) => f.status);
+    return seen.includes("critical") ? "critical" : seen.includes("warning") ? "warning" : null;
+  };
 
   return (
-    <>
-      <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 bg-card px-4 pt-4 pb-2">
+    // Height of the bar that stays on top, for everything that has to stay below it.
+    <div className="flex flex-1 flex-col" style={{ "--strip": source.simulated ? "9.7rem" : "7.4rem" } as React.CSSProperties}>
+      <div className="panel flex flex-wrap items-start justify-between gap-x-6 gap-y-3 px-4 pt-3 pb-1">
         <div className="min-w-0">
-          <h1 className="text-xl break-all">{flight.filename}</h1>
-          <dl className="mt-1 flex flex-wrap gap-x-5 gap-y-0.5">
+          <p className="text-lg font-bold break-all">{flight.filename}</p>
+          <dl className="flex flex-wrap gap-x-5 gap-y-0.5">
             {facts.map(([label, value]) => (
               <div key={label} className="flex gap-1.5">
                 <dt className="text-muted-foreground">{label}</dt>
@@ -125,10 +141,13 @@ function Dashboard({ flight, children }: { flight: Flight; children: React.React
             ))}
           </dl>
         </div>
-        <div className="flex gap-2"><Downloads flight={flight} /><Delete flight={flight} /></div>
+        <div className="flex gap-2">
+          <Button asChild variant="outline"><Link href={`${base}/report`}><Download />Download report</Link></Button>
+          <Delete flight={flight} />
+        </div>
       </div>
 
-      <div className="sticky top-0 z-30 border-b bg-card">
+      <div className="panel sticky top-0 z-30 border-b">
         {source.simulated && (
           <p className="flex items-center gap-2 bg-[#fbb315] px-4 py-1.5 font-bold text-[#201500]">
             <FlaskConical className="size-4 shrink-0" aria-hidden />Simulated flight. No real aircraft produced this data.
@@ -138,67 +157,64 @@ function Dashboard({ flight, children }: { flight: Flight; children: React.React
       </div>
 
       <div className="flex flex-1 flex-col md:flex-row">
-        <nav
-          aria-label="Flight sections"
-          className={cn("grid shrink-0 grid-cols-2 border-b bg-card md:sticky md:top-22 md:block md:self-start md:border-b-0 md:bg-transparent md:p-2", collapsed ? "md:w-14" : "md:w-44")}
-        >
-          <button
-            type="button" aria-expanded={menu} onClick={() => setMenu(!menu)}
-            className="col-span-2 flex h-11 items-center gap-2.5 px-4 font-bold -outline-offset-2 hover:bg-raised md:hidden"
+        <div className="panel shrink-0 border-b md:border-r md:border-b-0">
+          <nav
+            aria-label="Flight sections"
+            className={cn("grid grid-cols-2 md:sticky md:top-(--strip) md:block md:max-h-[calc(100dvh-var(--strip))] md:overflow-y-auto md:p-2", collapsed ? "md:w-14" : "md:w-46")}
           >
-            <Menu className="size-4 shrink-0" aria-hidden />Section: {current}
-          </button>
-          {SECTIONS.map(([path, label, Icon]) => {
-            const active = pathname === base + path;
-            return (
-              <Link
-                key={path} href={base + path} aria-current={active ? "page" : undefined} title={collapsed ? label : undefined} onClick={() => setMenu(false)}
-                className={cn(
-                  "h-11 items-center gap-2.5 border-l-4 border-transparent px-3 -outline-offset-2 hover:bg-raised md:flex md:h-9 md:rounded-sm md:border-l-0",
-                  menu ? "flex" : "hidden",
-                  active && "border-primary bg-raised font-bold text-primary",
-                )}
-              >
-                <Icon className="size-4 shrink-0" aria-hidden />
-                <span className={collapsed ? "md:sr-only" : ""}>{label}</span>
-              </Link>
-            );
-          })}
-          <button
-            type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
-            className="mt-2 hidden h-9 items-center gap-2.5 rounded-sm px-3 text-muted-foreground hover:bg-raised md:flex"
-          >
-            {collapsed ? <PanelLeftOpen className="size-4 shrink-0" aria-hidden /> : <PanelLeftClose className="size-4 shrink-0" aria-hidden />}
-            <span className={collapsed ? "sr-only" : ""}>{collapsed ? "Expand menu" : "Collapse menu"}</span>
-          </button>
-        </nav>
-        <div className="grid min-w-0 flex-1 content-start gap-8 p-4 md:border-l lg:p-6">{children}</div>
+            <button
+              type="button" aria-expanded={menu} onClick={() => setMenu(!menu)}
+              className="col-span-2 flex h-11 items-center gap-2.5 px-4 font-bold -outline-offset-2 hover:bg-raised md:hidden"
+            >
+              <Menu className="size-4 shrink-0" aria-hidden />Section: {current?.[1]}
+            </button>
+            {GROUPS.map(([title, sections]) => (
+              <div key={title} className="contents">
+                <h2 className={cn("col-span-2 px-3 pt-2 pb-0.5 text-xs font-normal text-muted-foreground md:block", !menu && "max-md:hidden", collapsed && "md:sr-only")}>{title}</h2>
+                {sections.map(([path, label, Icon, , categories]) => {
+                  const active = pathname === base + path;
+                  const problem = mark(path, categories);
+                  const Mark = problem && STATUS[problem].icon;
+                  return (
+                    <Link
+                      key={path} href={base + path} aria-current={active ? "page" : undefined} title={collapsed ? label : undefined} onClick={() => setMenu(false)}
+                      className={cn(
+                        "relative h-11 items-center gap-2.5 border-l-4 border-transparent px-3 -outline-offset-2 hover:bg-raised md:flex md:h-8 md:rounded-sm md:border-l-0",
+                        menu ? "flex" : "hidden",
+                        active && "border-primary bg-raised font-bold text-primary",
+                      )}
+                    >
+                      <Icon className="size-4 shrink-0" aria-hidden />
+                      <span className={collapsed ? "md:sr-only" : ""}>{label}</span>
+                      {Mark && (
+                        <span className={cn("ml-auto", STATUS[problem].color, collapsed && "md:absolute md:top-0.5 md:right-0.5")}>
+                          <Mark className={cn("size-4", collapsed && "md:size-3")} aria-hidden /><span className="sr-only">has a {problem} result</span>
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+            <button
+              type="button" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}
+              className="mt-3 hidden h-9 w-full items-center gap-2.5 rounded-sm px-3 text-muted-foreground -outline-offset-2 hover:bg-raised md:flex"
+            >
+              {collapsed ? <PanelLeftOpen className="size-4 shrink-0" aria-hidden /> : <PanelLeftClose className="size-4 shrink-0" aria-hidden />}
+              <span className={collapsed ? "sr-only" : ""}>{collapsed ? "Expand menu" : "Collapse menu"}</span>
+            </button>
+          </nav>
+        </div>
+        <div className="grid min-w-0 flex-1 grid-cols-1 content-start gap-8 p-4 lg:p-6">
+          {current?.[3] && (
+            <div className="grid gap-1">
+              <h1 className="text-3xl">{current[1]}</h1>
+              <p className="max-w-prose text-base text-muted-foreground">{current[3]}</p>
+            </div>
+          )}
+          {children}
+        </div>
       </div>
-    </>
-  );
-}
-
-function Downloads({ flight }: { flight: Flight }) {
-  const [coords, setCoords] = useState(false);
-  const links = [
-    ["PDF report", `report.pdf?coords=${+coords}`],
-    ["JSON analysis", `export.json?coords=${+coords}`],
-    ["CSV of all channels", "export.csv"],
-  ];
-  return (
-    <details className="relative">
-      <summary className="flex h-9 list-none items-center gap-2 rounded-sm border border-control px-3 font-bold hover:bg-raised">
-        <Download className="size-4" aria-hidden />Download
-      </summary>
-      <div className="absolute left-0 z-40 mt-1 grid w-72 gap-1 rounded-sm border bg-card p-2 shadow-lg sm:right-0 sm:left-auto">
-        {links.map(([label, path]) => (
-          <a key={label} href={`/api/flights/${flight.id}/${path}`} target="_blank" rel="noopener" className="rounded-sm px-2 py-2 font-bold hover:bg-raised">{label}</a>
-        ))}
-        <label className="flex gap-2 border-t px-2 pt-3 pb-1">
-          <input type="checkbox" checked={coords} onChange={(e) => setCoords(e.target.checked)} className="mt-1 accent-primary" />
-          <span>Include exact coordinates in PDF and JSON. Leave this off if you plan to share the file. CSV never contains coordinates.</span>
-        </label>
-      </div>
-    </details>
+    </div>
   );
 }

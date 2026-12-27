@@ -165,7 +165,7 @@ export function ChartPanel({ spec, window: fixed }: { spec: ChartSpec; window?: 
   const csv = `/api/flights/${id}/export.csv?names=${encodeURIComponent(nameKey)}`;
 
   return (
-    <figure id={fixed ? undefined : spec.id} className="min-w-0 scroll-mt-32 rounded-sm border bg-card">
+    <figure id={fixed ? undefined : spec.id} className="min-w-0 scroll-mt-[calc(var(--strip)+1rem)] rounded-sm border bg-card">
       <figcaption className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 pt-3">
         <h3>{spec.title}{spec.unit && <span className="font-normal text-muted-foreground"> ({spec.unit})</span>}</h3>
         {time && <a href={csv} target="_blank" rel="noopener" className="text-primary underline underline-offset-4">CSV<span className="sr-only"> of {spec.title}</span></a>}

@@ -43,7 +43,7 @@ export function Metrics({ items }: { items: Metric[] }) {
             {m.value === null ? (
               <span className="inline-flex items-center gap-1.5 text-unknown"><CircleHelp className="size-4" aria-hidden />Not available</span>
             ) : (
-              <span className={cn("font-bold", typeof m.value === "number" ? "text-xl" : "text-base")}>
+              <span className={cn("font-bold", typeof m.value === "number" ? "text-2xl" : "text-base")}>
                 {fmtValue(m.value)}
                 {m.unit && <span className="ml-1 text-sm font-normal text-muted-foreground">{m.unit}</span>}
               </span>
@@ -59,7 +59,7 @@ export function Metrics({ items }: { items: Metric[] }) {
 export const Section = ({ title, children, aside }: { title: string; children: React.ReactNode; aside?: React.ReactNode }) => (
   <section className="grid gap-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-lg">{title}</h2>
+      <h2 className="text-xl">{title}</h2>
       {aside}
     </div>
     {children}

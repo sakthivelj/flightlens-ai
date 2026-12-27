@@ -6,7 +6,7 @@ All results come from fixed, documented calculations on the recorded data. No AI
 
 > FlightLens AI is a diagnostic aid. Its score and findings are not an airworthiness or safety certification.
 
-![Overview of a crash log: findings with their evidence](docs/overview.png)
+![Overview of a crash log: what happened, the state of each system, and the altitude of the flight](docs/overview.png)
 
 ![3D replay of the same flight](docs/replay.png)
 
@@ -25,6 +25,8 @@ The screenshots show `mechanical_fail.log`, a public example log from the ArduPi
 - Flight overview, with a score that shows every deduction, and data coverage shown separately.
 - Incident investigation: crash, loss of control, failsafes, GPS loss, altitude loss and more. Each shows the recorded evidence, what happened in the 30 s before, possible factors, other explanations and what to inspect. It never states a root cause.
 - 3D replay with artificial horizon, compass and map, forward and reverse, from 0.25x to 10x. The vehicle stands still where no position was recorded.
+- Mission: the planned items with altitude and distance, when each one started, and how close the vehicle came to it.
+- GPS quality and outages, and how closely the vehicle followed its target attitude and altitude. These are measurements, not PID advice.
 - EKF analysis, motor and ESC analysis, and frequency analysis (FFT, power spectral density, spectrogram).
 - 30 diagnostic rules for battery, power supply, vibration, GPS, EKF, motors, failsafes, recorded errors and log quality. Six of them are only for PX4. A rule without a verified limit for your autopilot or vehicle says so.
 - Interactive graphs, GPS flight path, event timeline and parameter list, joined by one shared time cursor.
@@ -40,7 +42,7 @@ Three rules shape the results:
 
 ## Not built yet
 
-CSV import, PID analysis, the AI assistant, accounts, cloud storage, subscriptions and payments (phase 3). Fleet management, a developer API, an offline desktop app and underwater vehicle analysis (phase 4).
+CSV import, PID analysis (overshoot, settling time, oscillation), the AI assistant, accounts, cloud storage, subscriptions and payments (phase 3). Fleet management, a developer API, an offline desktop app and underwater vehicle analysis (phase 4).
 
 **There are no user accounts yet.** Each flight has a long random address, and anyone who has the address can open it. The list of flights and the drone profiles are kept in your browser only.
 
@@ -92,10 +94,11 @@ pnpm test
 - `test_real_logs.py` checks logs of real flights. Every attitude, battery, GPS and vibration value must equal what `pymavlink`, the reader behind MAVExplorer, returns. It also checks a known crash and a known in-flight brown-out.
 - `test_formats.py` compares decoded PX4 and telemetry values with `pyulog` and `pymavlink`, and feeds the parsers damaged and hostile files.
 - `test_ekf_motors.py`, `test_spectrum.py` and `test_incidents.py` check each analysis with known faults, missing data and real logs.
+- `test_mission.py` checks the mission, GPS and control figures on small logs with known errors.
 - `test_performance.py` checks the figures used to compare flights, against known values and against the raw records of a real flight.
 - `test_api.py` covers upload, limits, export, expiry and deletion.
 
-Values have not been compared with Mission Planner yet.
+Values have not been compared with Mission Planner yet. No real ArduPilot log with a completed mission has been tested, and no PX4 log newer than 1.15.
 
 ## How it is built
 
@@ -107,6 +110,10 @@ backend/app/
   ekf.py          estimator checks
   motors.py       motor and ESC checks, and motor layouts
   spectrum.py     frequency analysis
+  mission.py      planned items against the recorded path
+  gps.py          GPS quality figures
+  control.py      target against actual attitude and altitude
+  performance.py  figures used to compare flights
   incidents.py    incident investigation
   px4.py          PX4 names and the rules that apply only to PX4
   ardupilot.py    event, error and mode names from the ArduPilot source

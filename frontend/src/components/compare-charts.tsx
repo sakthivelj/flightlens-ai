@@ -5,6 +5,7 @@ import * as echarts from "echarts/core";
 import {
   axisStyle, baseOption, clampTo, CursorLine, LEFT, linePoints, Overlay, RangeToolbar, RIGHT, seriesVar, timeAxis, tooltip, useTimeDrag,
 } from "@/components/charts";
+import { TimeSlider } from "@/components/time-slider";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { getSeries } from "@/lib/api";
 import { ALIGN, zeroOf, type Align, type Compared } from "@/lib/compare";
@@ -34,7 +35,8 @@ export function CompareCharts({ flights }: { flights: Compared[] }) {
     const zero = zeroOf(flight.analysis, align);
     return zero === null ? [] : [{ flight, slot, zero }];
   });
-  const absent = flights.filter((f) => zeroOf(f.analysis, align) === null);
+  const absent = flights.filter((f) => f.analysis.performance && zeroOf(f.analysis, align) === null);
+  const old = align === "start" ? [] : flights.filter((f) => !f.analysis.performance);
   const full: Range = [
     align === "start" ? 0 : -Math.min(LEAD, Math.max(0, ...lines.map((l) => l.zero))),
     Math.max(1, ...lines.map((l) => l.flight.analysis.duration_s - l.zero)),
@@ -42,7 +44,7 @@ export function CompareCharts({ flights }: { flights: Compared[] }) {
   const channels = CHANNELS.filter((c) => lines.some((l) => l.flight.analysis.channels[c]));
 
   // A zoom or cursor belongs to one time axis, so it means nothing on another one.
-  useEffect(() => () => useTime.setState({ cursor: null, range: null, playing: false }), [align]);
+  useEffect(() => () => useTime.setState({ cursor: null, range: null, playing: false }), [align, full[0], full[1]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="grid gap-4">
@@ -58,14 +60,18 @@ export function CompareCharts({ flights }: { flights: Compared[] }) {
         </label>
         <RangeToolbar full={full} />
       </div>
+      <label className="grid gap-1">Time in the graphs
+        <TimeSlider label="Time in the graphs" min={full[0]} max={full[1]} className="h-6 w-full accent-primary" />
+      </label>
       {align === "takeoff" && lines.some((l) => l.flight.analysis.performance!.airborne!.length > 1) && (
         <p className="text-muted-foreground">Logs with several flights are aligned to the first takeoff.</p>
       )}
       {absent.length > 0 && (
         <p className="text-unknown italic">
-          Not drawn, because the log does not record {align === "takeoff" ? "a takeoff" : "arming"}: {absent.map((f) => f.filename).join(", ")}. Choose Start of log to see it.
+          Not drawn, because the log does not record the time of {align === "takeoff" ? "the takeoff" : "arming"}: {absent.map((f) => f.filename).join(", ")}. Choose Start of log to see it.
         </p>
       )}
+      {old.length > 0 && <p className="text-unknown italic">Not drawn, because an earlier version analysed the log: {old.map((f) => f.filename).join(", ")}. Upload it again, or choose Start of log.</p>}
       {channels.map((c) => <Panel key={c} channel={c} lines={lines} full={full} side={view === "side"} />)}
     </div>
   );
@@ -96,12 +102,13 @@ function Panel({ channel, lines, full, side }: { channel: string; lines: Line[];
   useEffect(() => {
     if (!seen) return;
     const abort = new AbortController();
-    Promise.all(drawn.map(async (l) => [l.flight.id, (await getSeries(l.flight.id, [channel], [t0 + l.zero, t1 + l.zero], abort.signal, 1500))[channel]] as const))
-      .then((got) => {
-        setLoaded({ data: Object.fromEntries(got.filter(([, s]) => s)), zeros: Object.fromEntries(drawn.map((l) => [l.flight.id, l.zero])), range: [t0, t1] });
-        setError(null);
-      })
-      .catch((e: Error) => abort.signal.aborted || setError(e.message));
+    void Promise.allSettled(drawn.map(async (l) => [l.flight.id, (await getSeries(l.flight.id, [channel], [t0 + l.zero, t1 + l.zero], abort.signal, 1500))[channel]] as const))
+      .then((all) => {
+        if (abort.signal.aborted) return;
+        const got = all.flatMap((r) => (r.status === "fulfilled" && r.value[1] ? [r.value] : []));
+        setLoaded({ data: Object.fromEntries(got), zeros: Object.fromEntries(drawn.map((l) => [l.flight.id, l.zero])), range: [t0, t1] });
+        setError(all.flatMap((r, i) => (r.status === "rejected" ? [`${drawn[i].flight.filename} could not be loaded. ${(r.reason as Error).message}`] : [])).join(" ") || null);
+      });
     return () => abort.abort();
     // `key` stands for everything that decides what to load.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,15 +120,15 @@ function Panel({ channel, lines, full, side }: { channel: string; lines: Line[];
   const limits: Range | null = values.length ? [values.reduce((a, b) => Math.min(a, b)), values.reduce((a, b) => Math.max(a, b))] : null;
   const plot = (some: Line[]) => (
     <Plot lines={some.filter((l) => shown.includes(l))} names={some.map((l) => l.flight.filename)} data={loaded?.data ?? {}} range={loaded?.range ?? [t0, t1]} limits={limits} full={full} title={label} unit={unit}>
-      {error ? <Overlay><span className="text-critical">{error}</span></Overlay>
-        : !loaded ? <Overlay>Loading samples</Overlay>
-        : !some.some((l) => shown.includes(l) && loaded.data[l.flight.id].t.length) && <Overlay>No samples in this time range</Overlay>}
+      {!loaded || some.some((l) => loaded.zeros[l.flight.id] !== l.zero) ? <Overlay>Loading samples</Overlay>
+        : !error && !some.some((l) => shown.includes(l) && loaded.data[l.flight.id].t.length) && <Overlay>No samples in this time range</Overlay>}
     </Plot>
   );
 
   return (
     <figure ref={box} className="min-w-0 rounded-sm border bg-card">
       <figcaption className="px-3 pt-3"><h3>{label}{unit && <span className="font-normal text-muted-foreground"> ({unit})</span>}</h3></figcaption>
+      {error && <p role="alert" className="px-3 pt-1 text-critical">{error}</p>}
       {absent.length > 0 && <p className="px-3 pt-1 text-unknown italic">Not recorded: {absent.map((l) => l.flight.filename).join(", ")}</p>}
       {other.length > 0 && <p className="px-3 pt-1 text-unknown italic">Not drawn, because the unit differs: {other.map((l) => l.flight.filename).join(", ")}</p>}
       {side ? (

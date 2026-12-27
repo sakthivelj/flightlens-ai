@@ -37,7 +37,7 @@ function Compare() {
   return (
     <div className="mx-auto grid w-full max-w-7xl gap-8 px-4 py-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl">Compare flights</h1>
+        <h1 className="text-3xl">Compare flights</h1>
         <Button asChild variant="outline"><Link href="/flights">Choose other flights</Link></Button>
       </div>
       {ids.length < 2 && <Alert status="information">A comparison needs at least two flights. Tick them in the list of flights.</Alert>}
@@ -78,12 +78,12 @@ function Loader({ id, onLoad, onRemove }: { id: string; onLoad: (f: Flight) => v
 }
 
 const date = (iso: string | null) => iso && `${new Date(iso).toLocaleString(undefined, { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
-const heading = "sticky left-0 z-10 w-36 border-r bg-card px-3 py-2 text-left align-top font-normal break-words sm:w-64";
-const cell = "px-3 py-2 align-top break-words";
+const heading = "sticky left-0 z-10 w-28 border-r bg-card px-2 py-2 text-left align-top sm:px-3 font-normal break-words sm:w-64";
+const cell = "px-2 py-2 align-top break-words sm:px-3";
 /** Fixed columns, so that a flight stays in the same place in every table. */
 const Table = ({ label, flights, children }: { label: string; flights: number; children: React.ReactNode }) => (
   <div className="overflow-x-auto rounded-sm border bg-card" tabIndex={0} role="region" aria-label={label}>
-    <table className="w-full table-fixed text-left tabular-nums" style={{ minWidth: `${9 + flights * 10.5}rem` }}>{children}</table>
+    <table className="w-full min-w-[calc(7rem+var(--n)*7rem)] table-fixed text-left tabular-nums sm:min-w-[calc(16rem+var(--n)*10rem)]" style={{ "--n": flights } as React.CSSProperties}>{children}</table>
   </div>
 );
 
@@ -127,7 +127,7 @@ function Comparison({ flights, reference, onReference, onRemove }: {
                 <th key={f.id} scope="col" className={cell}>
                   <span className="flex items-center gap-2"><Swatch slot={i} /><Link href={`/flights/${f.id}`} className="break-all text-primary underline underline-offset-4">{f.filename}</Link></span>
                   <span className="mt-2 flex flex-wrap items-center gap-2 font-normal">
-                    <label className="flex items-center gap-1.5"><input type="radio" name="reference" className="size-4 accent-primary" checked={i === reference} onChange={() => onReference(f.id)} />Reference</label>
+                    <label className="flex items-center gap-1.5"><input type="radio" name="reference" className="size-5 accent-primary" checked={i === reference} onChange={() => onReference(f.id)} />Reference</label>
                     {flights.length > 2 && <Button variant="ghost" size="icon" aria-label={`Leave out ${f.filename}`} title="Leave out" onClick={() => onRemove(f.id)}><X /></Button>}
                   </span>
                 </th>
@@ -152,7 +152,7 @@ function Comparison({ flights, reference, onReference, onRemove }: {
 
       <Section title="Figures">
         <p className="max-w-prose">
-          These figures cover the flight only, not the time on the ground. A difference can come from wind, load, route, temperature or piloting.
+          These figures cover the flight only, without the time on the ground, wherever takeoff and landing were recorded. A difference can come from wind, load, route, temperature or piloting.
           It does not prove wear or a fault.
         </p>
         {GROUPS.map(([group, title]) => {
@@ -167,8 +167,11 @@ function Comparison({ flights, reference, onReference, onRemove }: {
                   <tbody>
                     {rows.map((row) => (
                       <tr key={row.key} className="border-b last:border-0">
-                        <th scope="row" className={heading}>{row.label}{row.unit && <span className="text-muted-foreground"> ({row.unit})</span>}</th>
-                        {flights.map((f, i) => <td key={f.id} className={cell}><Value row={row} index={i} reference={reference} why={f.analysis.performance?.missing} /></td>)}
+                        <th scope="row" className={heading}>
+                          {row.label}{row.unit && <span className="text-muted-foreground"> ({row.unit})</span>}
+                          {shared(row) && <span className="block text-xs text-muted-foreground">{shared(row)}</span>}
+                        </th>
+                        {flights.map((f, i) => <td key={f.id} className={cell}><Value row={row} index={i} reference={reference} why={f.analysis.performance?.missing} old={!f.analysis.performance} /></td>)}
                       </tr>
                     ))}
                   </tbody>
@@ -202,33 +205,42 @@ function Comparison({ flights, reference, onReference, onRemove }: {
   );
 }
 
-function Value({ row, index, reference, why }: { row: Row; index: number; reference: number; why?: string }) {
+/** The note of a figure, when it is the same for every flight. Otherwise each value shows its own. */
+function shared({ cells }: Row): string {
+  const notes = new Set(cells.flatMap((c) => (c && c.value !== null ? [c.note] : [])));
+  return notes.size === 1 ? [...notes][0] : "";
+}
+
+function Value({ row, index, reference, why, old }: { row: Row; index: number; reference: number; why?: string; old: boolean }) {
   const m = row.cells[index];
   if (!m || m.value === null)
     return (
       <span className="text-unknown">
         <span className="italic">Not available</span>
-        <span className="block text-xs">{m?.note || why || "Not measured for this vehicle or log."}</span>
+        <span className="block text-xs">{m?.note || (old ? EARLIER : why) || "Not measured for this vehicle or log."}</span>
       </span>
     );
   const diff = index === reference ? null : change(m, row.cells[reference]);
   const percent = (p: number) => p.toFixed(p < -99 && p > -100 ? 1 : 0); // do not round a small rest to -100 %
   const signed = (v: number) => `${v > 0 ? "+" : ""}${fmtValue(v)}`;
   return (
-    <span title={[m.note, m.source && `Source: ${m.source}`].filter(Boolean).join(" ")}>
+    <span title={m.source && `Source: ${m.source}`}>
       <b>{fmtValue(m.value)}</b>{m.unit !== row.unit && m.unit && ` ${m.unit}`}
       {diff && <span className="ml-2 whitespace-nowrap text-muted-foreground">{diff.by === 0 ? "same" : signed(diff.by)}{diff.by !== 0 && diff.percent !== null && ` (${diff.percent > 0 ? "+" : ""}${percent(diff.percent)} %)`}</span>}
       {m.label !== row.label && <span className="block text-xs text-muted-foreground">{m.label}</span>}
+      {!shared(row) && m.note && <span className="block text-xs text-muted-foreground">{m.note}</span>}
     </span>
   );
 }
 
+const EARLIER = "An earlier version analysed this log. Upload it again.";
 const PAGE = 200;
 
 function Parameters({ flights, header }: { flights: Compared[]; header: React.ReactNode }) {
   const { changes, listed, comparable } = useMemo(() => parameterChanges(flights), [flights]);
   const [query, setQuery] = useState("");
   const [counters, setCounters] = useState(false);
+  const [missing, setMissing] = useState(false);
   const [limit, setLimit] = useState(PAGE);
   const unlisted = flights.filter((_, i) => !listed[i]).map((f) => f.filename);
   if (!comparable)
@@ -237,10 +249,14 @@ function Parameters({ flights, header }: { flights: Compared[]; header: React.Re
         {listed.filter(Boolean).length < 2 ? "At least two of these logs must contain a parameter list." : "These logs come from different autopilot firmware, where the same parameter name can mean something else."}
       </Alert>
     );
-  const hidden = changes.filter((c) => c.counter).length;
-  const found = changes.filter((c) => (counters || !c.counter) && c.name.toUpperCase().includes(query.trim().toUpperCase()));
+  const hidden = changes.filter((c) => c.counter && !c.partial).length;
+  const partly = changes.filter((c) => c.partial).length;
+  const found = changes.filter((c) => (c.partial ? missing : counters || !c.counter) && c.name.toUpperCase().includes(query.trim().toUpperCase()));
   return (
     <div className="grid gap-3">
+      {new Set(flights.map((f) => f.analysis.source.firmware_version)).size > 1 && (
+        <Alert status="information">The firmware versions differ. A parameter can have another unit or meaning in another version, so a changed number is not always a changed setting.</Alert>
+      )}
       {unlisted.length > 0 && <p className="text-unknown italic">No parameter list in {unlisted.join(", ")}.</p>}
       <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
         <label className="grid w-full max-w-xs gap-1">Search changed parameters
@@ -248,12 +264,18 @@ function Parameters({ flights, header }: { flights: Compared[]; header: React.Re
         </label>
         {hidden > 0 && (
           <label className="flex h-9 items-center gap-2">
-            <input type="checkbox" className="size-4 accent-primary" checked={counters} onChange={(e) => setCounters(e.target.checked)} />
-            Show {hidden} that the autopilot changes itself, such as flight counters
+            <input type="checkbox" className="size-5 accent-primary" checked={counters} onChange={(e) => setCounters(e.target.checked)} />
+            Show {hidden} that the autopilot writes itself, such as counters and calibration
+          </label>
+        )}
+        {partly > 0 && (
+          <label className="flex h-9 items-center gap-2">
+            <input type="checkbox" className="size-5 accent-primary" checked={missing} onChange={(e) => setMissing(e.target.checked)} />
+            Show {partly} that are missing from some of the logs
           </label>
         )}
       </div>
-      <p role="status">{found.length === 0 ? (query ? "No changed parameter has this name." : "No setting differs between these flights.") : `${found.length} parameters differ.`}</p>
+      <p role="status">{found.length === 0 ? (query ? "No changed parameter has this name." : "No setting differs between these flights.") : found.length === 1 ? "1 parameter is listed." : `${found.length} parameters are listed.`}</p>
       {found.length > 0 && (
         <Table label="Parameters that differ" flights={flights.length}>
           {header}
@@ -261,7 +283,7 @@ function Parameters({ flights, header }: { flights: Compared[]; header: React.Re
             {found.slice(0, limit).map((c) => (
               <tr key={c.name} className="border-b last:border-0">
                 <th scope="row" className={`${heading} break-all`}>{c.name}</th>
-                {c.values.map((v, i) => <td key={flights[i].id} className={cell}>{v ?? <span className="text-unknown italic">{listed[i] ? "Does not exist" : "No list"}</span>}</td>)}
+                {c.values.map((v, i) => <td key={flights[i].id} className={cell}>{v ?? <span className="text-unknown italic">{listed[i] ? "Not in this log" : "No list"}</span>}</td>)}
               </tr>
             ))}
           </tbody>

@@ -11,7 +11,7 @@ export default function EkfPage() {
   if (old) return <Alert status="insufficient_data">{OLD_ANALYSIS}</Alert>;
   return (
     <>
-      <Section title="Position estimator (EKF)">
+      <Section title="Figures">
         <p className="max-w-prose">
           The autopilot combines its sensors into one estimate of position, speed and attitude. These values show how well the sensors agreed with that estimate.
         </p>
